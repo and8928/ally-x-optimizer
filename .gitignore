@@ -1,0 +1,36 @@
+# ── PyInstaller ──────────────────────────────────────────────────────────────
+build/
+dist/
+*.spec
+
+# ── Python ────────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+.Python
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+
+# ── Virtual environments ──────────────────────────────────────────────────────
+.venv/
+venv/
+env/
+.env
+
+# ── IDE / OS ──────────────────────────────────────────────────────────────────
+.idea/
+.vscode/
+*.suo
+*.user
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# ── Logs & reports ────────────────────────────────────────────────────────────
+*.log
+System_Report.txt
+
+# ── User settings (generated at runtime) ─────────────────────────────────────
+# settings.json хранится в %APPDATA%\AllyOptimizer, не в репозитории
