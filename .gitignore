@@ -32,5 +32,16 @@ desktop.ini
 *.log
 System_Report.txt
 
+# ── Bundled third-party tools (большие бинарники, не исходники) ──────────────
+# FFXV benchmark, LibreHardwareMonitor, PresentMon, hw_service publish (~4 ГБ).
+tools/
+
+# ── Базы данных и телеметрия прогонов ────────────────────────────────────────
+*.db
+*.csv
+
+# ── Диагностические дампы прогонов ───────────────────────────────────────────
+report/diagnostic/
+
 # ── User settings (generated at runtime) ─────────────────────────────────────
 # settings.json хранится в %APPDATA%\AllyOptimizer, не в репозитории
