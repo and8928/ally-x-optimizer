@@ -29,6 +29,7 @@ class TweakCategory(Enum):
     EDGE = auto()
     WIDGETS = auto()
     TELEMETRY = auto()
+    RYZEN_Z2_EXTREME = auto()
 
 
 # ---------------------------------------------------------------------------
@@ -52,6 +53,7 @@ class TweakEntry:
     category: TweakCategory
     description: str = ""
     is_dangerous: bool = False
+    can_revert: bool = False
 
 
 @dataclass(frozen=True)
@@ -288,6 +290,7 @@ ALL_TWEAKS: dict[str, TweakEntry] = {
             "Запрещает Edge работать в фоне после закрытия окна "
             "и отключает предварительную загрузку при старте Windows."
         ),
+        can_revert=True,
     ),
     "edge_uninstall": TweakEntry(
         display_name="Полностью удалить Microsoft Edge",
@@ -307,6 +310,7 @@ ALL_TWEAKS: dict[str, TweakEntry] = {
             "Полностью отключает панель виджетов Windows "
             "(реклама, новости, погода на боковой панели)."
         ),
+        can_revert=True,
     ),
     "telemetry_disable": TweakEntry(
         display_name="Ограничить телеметрию Windows",
@@ -316,6 +320,59 @@ ALL_TWEAKS: dict[str, TweakEntry] = {
             "Устанавливает минимальный уровень отправки "
             "диагностических данных в Microsoft."
         ),
+        can_revert=True,
+    ),
+    "z2_vbs_disable": TweakEntry(
+        display_name="Отключение VBS & HVCI (Изоляция ядра)",
+        tweak_id="z2_vbs_disable",
+        category=TweakCategory.RYZEN_Z2_EXTREME,
+        description=(
+            "Внимание (Античиты): Приводит к ошибке VAN9003 и блокировке запуска игр с Riot Vanguard "
+            "(Valorant, League of Legends) на Windows 11. Vanguard жестко требует включенной "
+            "изоляции ядра (HVCI/VBS)."
+        ),
+        is_dangerous=True,
+        can_revert=True,
+    ),
+    "z2_memory_compression": TweakEntry(
+        display_name="Отключение Сжатия памяти (Memory Compression)",
+        tweak_id="z2_memory_compression",
+        category=TweakCategory.RYZEN_Z2_EXTREME,
+        description="Снижает задержки ценой большего использования ОЗУ.",
+        can_revert=True,
+    ),
+    "z2_amd_events": TweakEntry(
+        display_name="Деактивация AMD External Events Utility",
+        tweak_id="z2_amd_events",
+        category=TweakCategory.RYZEN_Z2_EXTREME,
+        description="Отключает фоновую службу AMD для снижения оверхеда.",
+        can_revert=True,
+    ),
+    "z2_fso_gamedvr": TweakEntry(
+        display_name="Отключение Fullscreen Optimizations & GameDVR",
+        tweak_id="z2_fso_gamedvr",
+        category=TweakCategory.RYZEN_Z2_EXTREME,
+        description="Отключает оверлеи Windows и полноэкранные оптимизации.",
+        can_revert=True,
+    ),
+    "z2_mpo_ulps": TweakEntry(
+        display_name="Отключение MPO & ULPS (AMD Driver Tweaks)",
+        tweak_id="z2_mpo_ulps",
+        category=TweakCategory.RYZEN_Z2_EXTREME,
+        description="Отключает Multi-Plane Overlay и энергосбережение ULPS.",
+        can_revert=True,
+    ),
+    "z2_etw_telemetry": TweakEntry(
+        display_name="Подавление ETW Автологгеров",
+        tweak_id="z2_etw_telemetry",
+        category=TweakCategory.RYZEN_Z2_EXTREME,
+        description=(
+            "Внимание (Античиты): Отключение инфраструктуры ETW может расцениваться "
+            "Kernel-Level античитами как Defense Evasion. Чревато ошибками VAN 1067, "
+            "BSOD и аппаратными банами."
+        ),
+        is_dangerous=True,
+        can_revert=True,
     ),
 }
 

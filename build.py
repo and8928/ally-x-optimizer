@@ -40,6 +40,10 @@ def main() -> None:
         "--specpath", str(PROJECT_ROOT),
         # Явно добавляем пакет customtkinter (содержит .json темы)
         "--collect-all", "customtkinter",
+        # Добавляем утилиту PresentMon
+        "--add-data", f"{PROJECT_ROOT / 'tools' / 'PresentMon-2.4.1-x64.exe'};tools",
+        # Добавляем скомпилированный C# сервис (Self-Contained Publish)
+        "--add-data", f"{PROJECT_ROOT / 'tools' / 'hw_service' / 'bin' / 'Release' / 'net10.0' / 'win-x64' / 'publish'};tools/hw_service/bin/Release/net10.0/win-x64/publish",
         # Добавляем наш пакет
         "--paths", str(PROJECT_ROOT / "src"),
     ]

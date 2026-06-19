@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ally-optimizer"
-version = "0.1.18"
+version = "1.0.0a"
 description = "Оптимизатор Windows 11 для Asus ROG Ally (X)"
 requires-python = ">=3.13"
 dependencies = [

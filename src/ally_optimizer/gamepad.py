@@ -47,10 +47,12 @@ class GamepadPoller(threading.Thread):
         self,
         button_callback: Callable[[str], None],
         stick_callback: Callable[[str], None],
+        right_stick_callback: Callable[[float, float], None] | None = None,
     ) -> None:
         super().__init__(name="GamepadPoller", daemon=True)
         self._button_callback = button_callback
         self._stick_callback = stick_callback
+        self._right_stick_callback = right_stick_callback
         self._running = False
         self._last_stick_time = 0.0
 
@@ -79,19 +81,35 @@ class GamepadPoller(threading.Thread):
                     if event.type == XInput.EVENT_BUTTON_PRESSED:
                         self._button_callback(event.button)
 
-                # --- Левый аналоговый стик → дискретные события ---
+                # --- Левый аналоговый стик → дискретные события (4 направления) ---
                 state = XInput.get_state(0)
                 sticks = XInput.get_thumb_values(state)
+                left_x = sticks[0][0]  # от -1.0 (влево) до +1.0 (вправо)
                 left_y = sticks[0][1]  # от -1.0 (вниз) до +1.0 (вверх)
 
                 now = time.time()
                 if now - self._last_stick_time > self.STICK_COOLDOWN:
-                    if left_y > self.STICK_THRESHOLD:
-                        self._stick_callback("DPAD_UP")
+                    # Вертикальная ось (приоритет, если наклон больше)
+                    if abs(left_y) >= abs(left_x) and abs(left_y) > self.STICK_THRESHOLD:
+                        if left_y > 0:
+                            self._stick_callback("DPAD_UP")
+                        else:
+                            self._stick_callback("DPAD_DOWN")
                         self._last_stick_time = now
-                    elif left_y < -self.STICK_THRESHOLD:
-                        self._stick_callback("DPAD_DOWN")
+                    # Горизонтальная ось
+                    elif abs(left_x) > self.STICK_THRESHOLD:
+                        if left_x > 0:
+                            self._stick_callback("DPAD_RIGHT")
+                        else:
+                            self._stick_callback("DPAD_LEFT")
                         self._last_stick_time = now
+
+                # --- Правый стик → аналоговые события (для скролла) ---
+                if self._right_stick_callback is not None:
+                    right_x = sticks[1][0]
+                    right_y = sticks[1][1]
+                    if abs(right_x) > 0.1 or abs(right_y) > 0.1:  # Мертвая зона
+                        self._right_stick_callback(right_x, right_y)
 
                 time.sleep(self.POLL_INTERVAL)
 

@@ -396,6 +396,19 @@ def disable_edge_background(
     return success
 
 
+def revert_edge_background(
+    log: LogCallback = _default_log,
+    dry_run: bool = False,
+) -> bool:
+    """Включает фоновую работу и автозапуск Microsoft Edge."""
+    log("↩️ Включение фонового режима Microsoft Edge...")
+    success = True
+    success &= _set_registry_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Microsoft\Edge", "BackgroundModeEnabled", 1, log=log, dry_run=dry_run)
+    success &= _set_registry_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Microsoft\Edge", "StartupBoostEnabled", 1, log=log, dry_run=dry_run)
+    success &= _set_registry_value(winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Edge\Main", "AllowPrelaunch", 1, log=log, dry_run=dry_run)
+    return success
+
+
 def uninstall_edge_hardcore(
     log: LogCallback = _default_log,
     dry_run: bool = False,
@@ -509,6 +522,18 @@ def disable_widgets(
     return success
 
 
+def revert_widgets(
+    log: LogCallback = _default_log,
+    dry_run: bool = False,
+) -> bool:
+    """Включает панель виджетов Windows."""
+    log("↩️ Включение виджетов (боковая панель)...")
+    success = True
+    success &= _set_registry_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Microsoft\Dsh", "AllowNewsAndInterests", 1, log=log, dry_run=dry_run)
+    success &= _set_registry_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\PolicyManager\default\NewsAndInterests\AllowNewsAndInterests", "value", 1, log=log, dry_run=dry_run)
+    return success
+
+
 # ---------------------------------------------------------------------------
 #  Системные твики — Телеметрия
 # ---------------------------------------------------------------------------
@@ -552,16 +577,194 @@ def disable_telemetry(
     return success
 
 
+def revert_telemetry(
+    log: LogCallback = _default_log,
+    dry_run: bool = False,
+) -> bool:
+    """Возвращает телеметрию Windows на стандартный уровень (3 = Full)."""
+    log("↩️ Возврат телеметрии Windows на стандартный уровень...")
+    success = True
+    success &= _set_registry_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", 3, log=log, dry_run=dry_run)
+    success &= _set_registry_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection", "AllowTelemetry", 3, log=log, dry_run=dry_run)
+    return success
+
+
+# ---------------------------------------------------------------------------
+#  Системные твики — Ryzen Z2 Extreme
+# ---------------------------------------------------------------------------
+
+def apply_z2_vbs_disable(log: LogCallback = _default_log, dry_run: bool = False) -> bool:
+    log("🔧 [Z2] Отключение VBS и Изоляции ядра...")
+    success = True
+    success &= _set_registry_value(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\DeviceGuard", "EnableVirtualizationBasedSecurity", 0, log=log, dry_run=dry_run)
+    success &= _set_registry_value(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity", "Enabled", 0, log=log, dry_run=dry_run)
+    
+    cmd = "bcdedit /set hypervisorlaunchtype off"
+    if dry_run:
+        log(f"   [DRY RUN] cmd: {cmd}")
+    else:
+        try:
+            subprocess.run(cmd, shell=True, capture_output=True, check=True)
+            log("   ✅ VBS отключен в bcdedit.")
+        except subprocess.CalledProcessError as e:
+            log(f"   ❌ Ошибка bcdedit: {e}")
+            success = False
+    return success
+
+def revert_z2_vbs_disable(log: LogCallback = _default_log, dry_run: bool = False) -> bool:
+    log("↩️ [Z2] Включение VBS и Изоляции ядра...")
+    success = True
+    success &= _set_registry_value(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\DeviceGuard", "EnableVirtualizationBasedSecurity", 1, log=log, dry_run=dry_run)
+    success &= _set_registry_value(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity", "Enabled", 1, log=log, dry_run=dry_run)
+    
+    cmd = "bcdedit /set hypervisorlaunchtype auto"
+    if dry_run:
+        log(f"   [DRY RUN] cmd: {cmd}")
+    else:
+        try:
+            subprocess.run(cmd, shell=True, capture_output=True, check=True)
+            log("   ✅ VBS включен в bcdedit.")
+        except subprocess.CalledProcessError as e:
+            log(f"   ❌ Ошибка bcdedit: {e}")
+            success = False
+    return success
+
+def _run_ps_command(cmd: str, desc: str, log: LogCallback, dry_run: bool) -> bool:
+    if dry_run:
+        log(f"   [DRY RUN] PowerShell: {cmd}")
+        return True
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-Command", cmd], capture_output=True, check=True)
+        log(f"   ✅ {desc}")
+        return True
+    except subprocess.CalledProcessError as e:
+        log(f"   ❌ Ошибка PowerShell ({desc}): {e}")
+        return False
+
+def apply_z2_memory_compression(log: LogCallback = _default_log, dry_run: bool = False) -> bool:
+    log("🔧 [Z2] Отключение Сжатия памяти...")
+    return _run_ps_command("Disable-MMAgent -mc", "Сжатие памяти отключено", log, dry_run)
+
+def revert_z2_memory_compression(log: LogCallback = _default_log, dry_run: bool = False) -> bool:
+    log("↩️ [Z2] Включение Сжатия памяти...")
+    return _run_ps_command("Enable-MMAgent -mc", "Сжатие памяти включено", log, dry_run)
+
+def apply_z2_amd_events(log: LogCallback = _default_log, dry_run: bool = False) -> bool:
+    log("🔧 [Z2] Деактивация AMD External Events Utility...")
+    success = True
+    success &= _run_ps_command('Stop-Service -Name "AmdExternalEventsUtility" -Force -ErrorAction SilentlyContinue', "Служба остановлена", log, dry_run)
+    success &= _run_ps_command('Set-Service -Name "AmdExternalEventsUtility" -StartupType Disabled -ErrorAction SilentlyContinue', "Служба отключена", log, dry_run)
+    return success
+
+def revert_z2_amd_events(log: LogCallback = _default_log, dry_run: bool = False) -> bool:
+    log("↩️ [Z2] Активация AMD External Events Utility...")
+    success = True
+    success &= _run_ps_command('Set-Service -Name "AmdExternalEventsUtility" -StartupType Automatic -ErrorAction SilentlyContinue', "Автозапуск службы включен", log, dry_run)
+    success &= _run_ps_command('Start-Service -Name "AmdExternalEventsUtility" -ErrorAction SilentlyContinue', "Служба запущена", log, dry_run)
+    return success
+
+def apply_z2_fso_gamedvr(log: LogCallback = _default_log, dry_run: bool = False) -> bool:
+    log("🔧 [Z2] Отключение FSO и GameDVR...")
+    success = True
+    success &= _set_registry_value(winreg.HKEY_CURRENT_USER, r"System\GameConfigStore", "GameDVR_Enabled", 0, log=log, dry_run=dry_run)
+    success &= _set_registry_value(winreg.HKEY_CURRENT_USER, r"System\GameConfigStore", "GameDVR_FSEBehaviorMode", 2, log=log, dry_run=dry_run)
+    success &= _set_registry_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Microsoft\Windows\GameDVR", "AllowGameDVR", 0, log=log, dry_run=dry_run)
+    return success
+
+def revert_z2_fso_gamedvr(log: LogCallback = _default_log, dry_run: bool = False) -> bool:
+    log("↩️ [Z2] Включение FSO и GameDVR...")
+    success = True
+    success &= _set_registry_value(winreg.HKEY_CURRENT_USER, r"System\GameConfigStore", "GameDVR_Enabled", 1, log=log, dry_run=dry_run)
+    success &= _set_registry_value(winreg.HKEY_CURRENT_USER, r"System\GameConfigStore", "GameDVR_FSEBehaviorMode", 0, log=log, dry_run=dry_run)
+    success &= _set_registry_value(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Microsoft\Windows\GameDVR", "AllowGameDVR", 1, log=log, dry_run=dry_run)
+    return success
+
+def _set_ulps(value: int, log: LogCallback, dry_run: bool) -> bool:
+    base_path = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+    success = True
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base_path) as key:
+            i = 0
+            while True:
+                try:
+                    subkey_name = winreg.EnumKey(key, i)
+                    i += 1
+                    subkey_path = f"{base_path}\\{subkey_name}"
+                    try:
+                        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, subkey_path) as subkey:
+                            try:
+                                winreg.QueryValueEx(subkey, "EnableUlps")
+                                _set_registry_value(winreg.HKEY_LOCAL_MACHINE, subkey_path, "EnableUlps", value, log=log, dry_run=dry_run)
+                            except OSError:
+                                pass # Value doesn't exist, skip
+                    except OSError:
+                        pass
+                except OSError:
+                    break
+    except OSError as exc:
+        if not dry_run:
+            log(f"   ⚠️ Ошибка доступа к классу видеоадаптеров (ULPS): {exc}")
+            success = False
+    return success
+
+def apply_z2_mpo_ulps(log: LogCallback = _default_log, dry_run: bool = False) -> bool:
+    log("🔧 [Z2] Отключение MPO и ULPS...")
+    success = True
+    success &= _set_registry_value(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "OverlayTestMode", 5, log=log, dry_run=dry_run)
+    success &= _set_ulps(0, log, dry_run)
+    return success
+
+def revert_z2_mpo_ulps(log: LogCallback = _default_log, dry_run: bool = False) -> bool:
+    log("↩️ [Z2] Включение MPO и ULPS...")
+    success = True
+    success &= _set_registry_value(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "OverlayTestMode", 0, log=log, dry_run=dry_run)
+    success &= _set_ulps(1, log, dry_run)
+    return success
+
+def apply_z2_etw_telemetry(log: LogCallback = _default_log, dry_run: bool = False) -> bool:
+    log("🔧 [Z2] Отключение службы DiagTrack (ETW)...")
+    success = True
+    success &= _run_ps_command('Stop-Service -Name "DiagTrack" -Force -ErrorAction SilentlyContinue', "Служба остановлена", log, dry_run)
+    success &= _run_ps_command('Set-Service -Name "DiagTrack" -StartupType Disabled -ErrorAction SilentlyContinue', "Служба отключена", log, dry_run)
+    return success
+
+def revert_z2_etw_telemetry(log: LogCallback = _default_log, dry_run: bool = False) -> bool:
+    log("↩️ [Z2] Активация службы DiagTrack (ETW)...")
+    success = True
+    success &= _run_ps_command('Set-Service -Name "DiagTrack" -StartupType Automatic -ErrorAction SilentlyContinue', "Автозапуск службы включен", log, dry_run)
+    success &= _run_ps_command('Start-Service -Name "DiagTrack" -ErrorAction SilentlyContinue', "Служба запущена", log, dry_run)
+    return success
+
+
 # ---------------------------------------------------------------------------
 #  Диспетчер твиков (маршрутизатор)
 # ---------------------------------------------------------------------------
 
-# Маппинг tweak_id → функция-обработчик.
-TWEAK_HANDLERS: dict[str, Callable[..., bool]] = {
+# Маппинг tweak_id → функция-обработчик (Применение).
+APPLY_HANDLERS: dict[str, Callable[..., bool]] = {
     "edge_disable_background": disable_edge_background,
     "edge_uninstall": uninstall_edge_hardcore,
     "widgets_disable": disable_widgets,
     "telemetry_disable": disable_telemetry,
+    "z2_vbs_disable": apply_z2_vbs_disable,
+    "z2_memory_compression": apply_z2_memory_compression,
+    "z2_amd_events": apply_z2_amd_events,
+    "z2_fso_gamedvr": apply_z2_fso_gamedvr,
+    "z2_mpo_ulps": apply_z2_mpo_ulps,
+    "z2_etw_telemetry": apply_z2_etw_telemetry,
+}
+
+# Маппинг tweak_id → функция-обработчик (Откат).
+REVERT_HANDLERS: dict[str, Callable[..., bool]] = {
+    "edge_disable_background": revert_edge_background,
+    "widgets_disable": revert_widgets,
+    "telemetry_disable": revert_telemetry,
+    "z2_vbs_disable": revert_z2_vbs_disable,
+    "z2_memory_compression": revert_z2_memory_compression,
+    "z2_amd_events": revert_z2_amd_events,
+    "z2_fso_gamedvr": revert_z2_fso_gamedvr,
+    "z2_mpo_ulps": revert_z2_mpo_ulps,
+    "z2_etw_telemetry": revert_z2_etw_telemetry,
 }
 
 
@@ -573,15 +776,36 @@ def apply_tweak(
     """Применяет системный твик по его идентификатору.
 
     Args:
-        tweak_id: Ключ из ``ALL_TWEAKS`` / ``TWEAK_HANDLERS``.
+        tweak_id: Ключ из ``ALL_TWEAKS`` / ``APPLY_HANDLERS``.
         log: Callback для логирования.
         dry_run: Режим эмуляции.
 
     Returns:
         True при успехе.
     """
-    handler = TWEAK_HANDLERS.get(tweak_id)
+    handler = APPLY_HANDLERS.get(tweak_id)
     if handler is None:
         log(f"❌ Неизвестный твик: {tweak_id}")
+        return False
+    return handler(log=log, dry_run=dry_run)
+
+def revert_tweak(
+    tweak_id: str,
+    log: LogCallback = _default_log,
+    dry_run: bool = False,
+) -> bool:
+    """Отменяет (откатывает) системный твик по его идентификатору.
+
+    Args:
+        tweak_id: Ключ из ``ALL_TWEAKS`` / ``REVERT_HANDLERS``.
+        log: Callback для логирования.
+        dry_run: Режим эмуляции.
+
+    Returns:
+        True при успехе.
+    """
+    handler = REVERT_HANDLERS.get(tweak_id)
+    if handler is None:
+        log(f"❌ Нет функции отката для твика: {tweak_id}")
         return False
     return handler(log=log, dry_run=dry_run)
