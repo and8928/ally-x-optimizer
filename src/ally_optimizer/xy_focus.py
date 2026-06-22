@@ -1,19 +1,19 @@
 """
-Пространственный менеджер фокуса (XY Focus Navigation).
+Spatial focus manager (XY Focus Navigation).
 
-Реализует Console-first навигацию для портативных ПК:
-- **XY-навигация:** D-Pad/стик перемещает фокус к геометрически ближайшему
-  виджету в заданном направлении (вместо линейного tk_focusNext).
-- **Reveal Focus:** Яркая рамка вокруг активного элемента, чтобы пользователь
-  с геймпадом всегда видел текущую позицию.
-- **Focus Engagement:** Составные контролы (списки чекбоксов, ScrollableFrame)
-  работают по схеме «A — войти, B — выйти», предотвращая ловушки фокуса.
+Implements console-first navigation for handheld PCs:
+- **XY navigation:** the D-Pad/stick moves focus to the geometrically nearest
+  widget in the given direction (instead of linear tk_focusNext).
+- **Reveal Focus:** a bright border around the active element so a gamepad user
+  can always see the current position.
+- **Flat navigation:** all interactive widgets (including checkboxes inside a
+  ScrollableFrame) are navigated directly; button A activates the element,
+  B clears focus. Long lists are scrolled via _ensure_visible.
 """
 
 from __future__ import annotations
 
 import logging
-import math
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -24,12 +24,11 @@ import customtkinter as ctk
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-#  Цвета визуализации фокуса
+#  Focus visualization colors
 # ---------------------------------------------------------------------------
 
-_FOCUS_BORDER_COLOR = "#FFD700"   # Золотой — яркий и контрастный на тёмном фоне
+_FOCUS_BORDER_COLOR = "#FFD700"   # Gold — bright and high-contrast on a dark background
 _FOCUS_BORDER_WIDTH = 3
-_ENGAGED_BORDER_COLOR = "#00E5FF"  # Голубой — подсветка Engaged-состояния
 _DEFAULT_BORDER_COLOR = "#333333"
 _DEFAULT_BORDER_WIDTH = 1
 
@@ -52,34 +51,15 @@ class XYFocusManager:
         self._root = root
         self._focused_widget: ctk.CTkBaseClass | None = None
 
-        # Engagement: виджет-контейнер, в который «вошёл» пользователь.
-        # Пока не None — навигация ограничена дочерними элементами этого контейнера.
-        self._engaged_container: ctk.CTkBaseClass | None = None
-
-        # Множество контейнеров, для которых включён Focus Engagement.
-        self._engageable_containers: set[int] = set()
-
-        # Карта: id(контейнера) → оригинальные стили рамки (для восстановления)
+        # Map: id(widget) → original border styles (to restore the highlight)
         self._original_borders: dict[int, tuple[str, int]] = {}
 
-        # Подписываемся на глобальные события фокуса для визуализации
+        # Subscribe to global focus events for visualization
         root.bind_all("<FocusIn>", self._on_focus_in, add="+")
         root.bind_all("<FocusOut>", self._on_focus_out, add="+")
 
     # ------------------------------------------------------------------
-    #  Регистрация Engageable-контейнеров
-    # ------------------------------------------------------------------
-
-    def register_engageable(self, container: ctk.CTkBaseClass) -> None:
-        """Регистрирует контейнер для режима Focus Engagement.
-
-        После регистрации D-Pad будет «пропускать» этот контейнер,
-        пока пользователь не нажмёт A (Engage).
-        """
-        self._engageable_containers.add(id(container))
-
-    # ------------------------------------------------------------------
-    #  Публичные методы навигации
+    #  Public navigation methods
     # ------------------------------------------------------------------
 
     def move(self, direction: str) -> None:
@@ -105,99 +85,70 @@ class XYFocusManager:
             self._set_focus(best)
 
     def engage(self) -> None:
-        """Входит в составной контрол (Focus Engagement — кнопка A).
+        """No-op (kept for backward compatibility).
 
-        Если текущий элемент — зарегистрированный engageable-контейнер,
-        навигация переключается внутрь него.
+        Previously implemented the Focus Engagement model ("A — enter the list"),
+        but it was removed in favor of flat XY navigation: interactive widgets
+        (including checkboxes inside a ScrollableFrame) are navigated directly.
+        Element activation on button A is handled by the caller in main.py.
         """
-        current = self._get_current_focus()
-        if current is None:
-            return
+        return
 
-        # Проверяем, является ли текущий виджет (или его родитель) engageable
-        container = self._find_engageable_ancestor(current)
-        if container is not None and self._engaged_container is None:
-            self._engaged_container = container
-            self._highlight_engaged(container, True)
-            # Ставим фокус на первый дочерний элемент контейнера
-            children = self._collect_focusable_widgets(scope=container)
-            if children:
-                self._set_focus(children[0])
-            logger.debug("Engaged into container: %s", container)
-            return
+    def disengage(self) -> bool:
+        """No-op (kept for backward compatibility).
 
-        # Если уже внутри engaged — обычное нажатие (toggle чекбокса и т.д.)
-        # Пусть вызывающий код обработает нажатие A как space/enter
-
-    def disengage(self) -> None:
-        """Выходит из составного контрола (кнопка B).
-
-        Возвращает фокус на сам контейнер и снимает Engaged-подсветку.
+        Returns:
+            Always ``False`` — flat navigation has no Engaged state, so button B
+            is always treated as "clear focus".
         """
-        if self._engaged_container is not None:
-            container = self._engaged_container
-            self._highlight_engaged(container, False)
-            self._engaged_container = None
-            # Ставим фокус обратно на первый focusable рядом с контейнером
-            # (или на сам контейнер, если он focusable)
-            self._set_focus_nearest_to(container)
-            logger.debug("Disengaged from container: %s", container)
-            return True
         return False
 
     @property
     def is_engaged(self) -> bool:
-        """True, если навигация ограничена дочерними элементами контейнера."""
-        return self._engaged_container is not None
+        """Always ``False`` — Engagement mode is disabled (flat navigation)."""
+        return False
 
     # ------------------------------------------------------------------
-    #  Сбор фокусируемых виджетов
+    #  Collecting focusable widgets
     # ------------------------------------------------------------------
 
     def _collect_focusable_widgets(
         self,
         scope: ctk.CTkBaseClass | None = None,
     ) -> list[ctk.CTkBaseClass]:
-        """Рекурсивно собирает все видимые интерактивные виджеты.
+        """Recursively collects all visible interactive widgets.
+
+        Flat XY navigation: interactive widgets (including checkboxes inside a
+        ScrollableFrame) enter navigation directly, without Engagement mode.
 
         Args:
-            scope: Если задан, ищет только внутри этого контейнера.
-                   Если None — ищет по всему окну (или внутри engaged).
+            scope: If set, searches only inside this container.
+                   If None — searches the whole window.
         """
-        root = scope or self._engaged_container or self._root
+        root = scope or self._root
         result: list[ctk.CTkBaseClass] = []
-        self._walk_widgets(root, result, skip_engageable=(scope is None and self._engaged_container is None))
+        self._walk_widgets(root, result)
         return result
 
     def _walk_widgets(
         self,
         widget: tk.Widget,
         result: list[ctk.CTkBaseClass],
-        skip_engageable: bool,
     ) -> None:
-        """Рекурсивный обход дерева виджетов."""
-        # Пропускаем невидимые
+        """Recursive widget-tree traversal."""
+        # Skip invisible widgets
         try:
             if not widget.winfo_ismapped():
                 return
         except Exception:
             return
 
-        is_interactive = self._is_focusable(widget)
-
-        # Если виджет — engageable контейнер и мы НЕ внутри него,
-        # добавляем его целиком как один «блок» и не заходим внутрь.
-        if skip_engageable and id(widget) in self._engageable_containers:
-            if is_interactive:
-                result.append(widget)
-            return
-
-        if is_interactive:
+        if self._is_focusable(widget):
             result.append(widget)
 
-        # Обходим детей
+        # Always recurse into children (list containers are not skipped)
         for child in widget.winfo_children():
-            self._walk_widgets(child, result, skip_engageable)
+            self._walk_widgets(child, result)
 
     @staticmethod
     def _is_focusable(widget: tk.Widget) -> bool:
@@ -330,19 +281,6 @@ class XYFocusManager:
         except Exception as exc:
             logger.warning("Не удалось установить фокус на %s: %s", widget, exc)
 
-    def _set_focus_nearest_to(self, reference: ctk.CTkBaseClass) -> None:
-        """Ставит фокус на ближайший focusable виджет рядом с reference."""
-        candidates = self._collect_focusable_widgets()
-        if not candidates:
-            return
-        # Просто берём первый кандидат — это грубое решение,
-        # но для disengage достаточно
-        ref_cx, ref_cy = self._get_center(reference)
-        best = min(candidates, key=lambda w: math.dist(
-            (ref_cx, ref_cy), self._get_center(w)
-        ))
-        self._set_focus(best)
-
     @staticmethod
     def _ensure_visible(widget: ctk.CTkBaseClass) -> None:
         """Прокручивает родительский ScrollableFrame, чтобы виджет был виден."""
@@ -432,31 +370,3 @@ class XYFocusManager:
                 )
             except Exception:
                 pass
-
-    # ------------------------------------------------------------------
-    #  Подсветка Engaged-контейнера
-    # ------------------------------------------------------------------
-
-    def _highlight_engaged(self, container: ctk.CTkBaseClass, engaged: bool) -> None:
-        """Переключает визуальное состояние Engaged-контейнера."""
-        try:
-            if engaged:
-                cid = id(container)
-                if cid not in self._original_borders:
-                    orig_color = container.cget("border_color") if hasattr(container, "cget") else _DEFAULT_BORDER_COLOR
-                    orig_width = container.cget("border_width") if hasattr(container, "cget") else _DEFAULT_BORDER_WIDTH
-                    self._original_borders[cid] = (orig_color, orig_width)
-                container.configure(
-                    border_color=_ENGAGED_BORDER_COLOR,
-                    border_width=_FOCUS_BORDER_WIDTH,
-                )
-            else:
-                cid = id(container)
-                if cid in self._original_borders:
-                    orig_color, orig_width = self._original_borders.pop(cid)
-                    container.configure(
-                        border_color=orig_color,
-                        border_width=orig_width,
-                    )
-        except Exception:
-            pass

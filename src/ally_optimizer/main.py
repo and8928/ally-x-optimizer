@@ -489,9 +489,6 @@ class AllyOptimizerApp(ctk.CTk):
         )
         scroll.pack(fill="both", expand=True, padx=5, pady=5)
 
-        # Регистрируем как engageable-контейнер для Focus Engagement
-        self._focus_mgr.register_engageable(scroll)
-
         for key, app in apps.items():
             row_frame = ctk.CTkFrame(scroll, fg_color="transparent")
             row_frame.pack(fill="x", pady=4)
@@ -532,9 +529,6 @@ class AllyOptimizerApp(ctk.CTk):
             scrollbar_button_hover_color=_COLORS["accent_dim"],
         )
         scroll.pack(fill="both", expand=True, padx=5, pady=5)
-
-        # Регистрируем как engageable-контейнер для Focus Engagement
-        self._focus_mgr.register_engageable(scroll)
 
         for tweak_id, tweak in ALL_TWEAKS.items():
             if tweak.category not in allowed_categories:
@@ -926,12 +920,12 @@ class AllyOptimizerApp(ctk.CTk):
         self._save_settings()
 
     def _load_settings(self) -> None:
-        """Загружает сохранённую конфигурацию из файла."""
+        """Loads the saved configuration from file."""
         self._loading = True
-        filepath = self._get_settings_filepath()
-        if not os.path.isfile(filepath):
-            return
         try:
+            filepath = self._get_settings_filepath()
+            if not os.path.isfile(filepath):
+                return
             with open(filepath, "r", encoding="utf-8") as f:
                 data = json.load(f)
 
@@ -947,13 +941,13 @@ class AllyOptimizerApp(ctk.CTk):
                 if name in self._profile_vars:
                     self._profile_vars[name].set(val)
 
-            # Мы больше не загружаем чекбоксы из настроек, они берутся из сканера системы
-            # Но режим manual_mode и профили загружаются.
+            # We no longer load checkboxes from settings — they come from the system scanner.
+            # But manual_mode and profiles are loaded.
 
             self._on_manual_mode_changed()
             self._update_counts()
         except Exception as exc:  # noqa: BLE001
-            print(f"Ошибка загрузки настроек: {exc}")
+            print(f"Error loading settings: {exc}")
         finally:
             self._loading = False
 
@@ -1003,13 +997,16 @@ class AllyOptimizerApp(ctk.CTk):
             if self._profile_vars[profile.name].get():
                 protected.update(profile.protected_apps)
 
-        # 1. Приложения: всё, что НЕ в списке защищенных, помечается на удаление (галочка снимается)
-        # Если приложение уже удалено, мы его не трогаем (оно и так снято и заблокировано)
+        # 1. Apps: everything NOT in the protected list is marked for removal (unchecked).
+        # If an app is already removed, we leave it alone (it is unchecked and disabled).
+        # Check actual installed state via _initial_state, not the widget state:
+        # in non-manual mode the checkboxes of installed apps are also disabled, so the
+        # old check cb.cget("state") != "disabled" silenced every app.
         for key, (var, cb) in self._app_checkboxes.items():
-            if str(cb.cget("state")) != "disabled":
-                # Приложение установлено. Если его нет в защищенных - снимаем галку (будет удалено)
-                if key not in protected:
-                    var.set(False)
+            is_installed = self._initial_state.get("apps", {}).get(key, False)
+            # App is installed and not protected by a profile — uncheck it (will be removed)
+            if is_installed and key not in protected:
+                var.set(False)
 
         # 2. Твики: профили не должны слепо сбрасывать твики, 
         # но если мы хотим, чтобы они применяли дефолтные твики:
@@ -1336,18 +1333,18 @@ class AllyOptimizerApp(ctk.CTk):
         return None
 
     def _handle_gamepad_button(self, button_name: str) -> None:
-        """Обрабатывает нажатия физических кнопок геймпада.
+        """Handles physical gamepad button presses.
 
-        Console-first навигация:
-        - D-Pad / Стик → XY-навигация (пространственная)
-        - A → Engage (войти в контейнер) или активировать элемент
-        - B → Disengage (выйти из контейнера) или сбросить фокус
-        - LB/RB → Переключение вкладок
-        - X/Y → Выбрать все / Снять все
+        Console-first navigation:
+        - D-Pad / Stick → XY navigation (spatial)
+        - A → activate the focused element
+        - B → clear focus
+        - LB/RB → switch tabs
+        - X/Y → select all / deselect all
         """
         if self._is_cleaning:
             return
-        # Игнорируем ввод, если открыто модальное окно (Toplevel с grab_set)
+        # Ignore input while a modal window is open (Toplevel with grab_set)
         if self.grab_current() is not None and self.grab_current() != self:
             return
 
@@ -1358,47 +1355,39 @@ class AllyOptimizerApp(ctk.CTk):
         elif button_name in ("DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"):
             self._handle_gamepad_stick(button_name)
         elif button_name == "A":
-            # Сначала пытаемся engage в составной контрол
-            self._focus_mgr.engage()
-            if not self._focus_mgr.is_engaged:
-                focused = self._focus_mgr._get_current_focus()
-                if focused:
-                    if hasattr(focused, "_open_dropdown_menu"):
-                        focused._open_dropdown_menu()
+            # Flat navigation: A immediately activates the focused widget
+            focused = self._focus_mgr._get_current_focus()
+            if focused:
+                if hasattr(focused, "_open_dropdown_menu"):
+                    focused._open_dropdown_menu()
+                    return
+                elif hasattr(focused, "_dropdown_menu") and hasattr(focused._dropdown_menu, "open"):
+                    focused._dropdown_menu.open()
+                    return
+
+                # For buttons (CTkButton)
+                if hasattr(focused, "invoke"):
+                    focused.invoke()
+                    return
+                # For checkboxes and switches (CTkCheckBox, CTkSwitch)
+                elif hasattr(focused, "toggle"):
+                    focused.toggle()
+                    return
+                else:
+                    # Simulate a left click at the widget center
+                    try:
+                        cx, cy = focused.winfo_width() // 2, focused.winfo_height() // 2
+                        focused.event_generate("<Button-1>", x=cx, y=cy)
+                        focused.event_generate("<ButtonRelease-1>", x=cx, y=cy)
                         return
-                    elif hasattr(focused, "_dropdown_menu") and hasattr(focused._dropdown_menu, "open"):
-                        focused._dropdown_menu.open()
-                        return
-                        
-                    # Для кнопок (CTkButton)
-                    if hasattr(focused, "invoke"):
-                        focused.invoke()
-                        return
-                    # Для чекбоксов и свитчей (CTkCheckBox, CTkSwitch)
-                    elif hasattr(focused, "toggle"):
-                        focused.toggle()
-                        return
-                    else:
-                        # Симуляция ЛКМ по центру виджета
-                        try:
-                            cx, cy = focused.winfo_width() // 2, focused.winfo_height() // 2
-                            focused.event_generate("<Button-1>", x=cx, y=cy)
-                            focused.event_generate("<ButtonRelease-1>", x=cx, y=cy)
-                            return
-                        except Exception:
-                            pass
-                            
-                # Если ничего не подошло — обычная активация (space/enter)
-                self.event_generate("<space>")
-            else:
-                # Если только что вошли — ничего дополнительного не делаем
-                pass
+                    except Exception:
+                        pass
+
+            # If nothing matched — generic activation (space/enter)
+            self.event_generate("<space>")
         elif button_name == "B":
-            # Пытаемся disengage из составного контрола
-            disengaged = self._focus_mgr.disengage()
-            if not disengaged:
-                # Если не были в Engaged — сбрасываем фокус
-                self.focus_set()
+            # Flat navigation: B clears focus
+            self.focus_set()
         elif button_name == "X":
             focused = self._focus_mgr._get_current_focus()
             if focused:
@@ -1463,22 +1452,19 @@ class AllyOptimizerApp(ctk.CTk):
                     break
                 parent = parent.master
                 
-        # 2. Если не нашли, берем активный engaged или первый видимый
+        # 2. If not found — take the first visible scroll container
         if not scroll_frame:
-            if self._focus_mgr._engaged_container and isinstance(self._focus_mgr._engaged_container, ctk.CTkScrollableFrame):
-                scroll_frame = self._focus_mgr._engaged_container
-            else:
-                def _find_scroll(w):
-                    if isinstance(w, ctk.CTkScrollableFrame) and w.winfo_ismapped():
-                        return w
-                    try:
-                        for child in w.winfo_children():
-                            res = _find_scroll(child)
-                            if res: return res
-                    except Exception:
-                        pass
-                    return None
-                scroll_frame = _find_scroll(self)
+            def _find_scroll(w):
+                if isinstance(w, ctk.CTkScrollableFrame) and w.winfo_ismapped():
+                    return w
+                try:
+                    for child in w.winfo_children():
+                        res = _find_scroll(child)
+                        if res: return res
+                except Exception:
+                    pass
+                return None
+            scroll_frame = _find_scroll(self)
                 
         # Выполняем скроллинг
         if scroll_frame and hasattr(scroll_frame, "_parent_canvas"):
