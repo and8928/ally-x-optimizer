@@ -2,6 +2,7 @@ import os
 import subprocess
 import threading
 import time
+import queue
 import logging
 import sys
 from typing import Optional
@@ -9,15 +10,30 @@ from .db import get_db_path
 
 logger = logging.getLogger(__name__)
 
+
+def get_tools_dir() -> str:
+    """Returns the absolute path to the bundled ``tools`` directory.
+
+    In a PyInstaller bundle the tools live under ``sys._MEIPASS``; running from
+    source they sit at the project root (four levels up from this package:
+    testing_module → modules → ally_optimizer → src → root).
+    """
+    if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
+        return os.path.join(sys._MEIPASS, "tools")
+    here = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.abspath(os.path.join(here, "..", "..", "..", ".."))
+    return os.path.join(root, "tools")
+
+
 class TestingOrchestrator:
     def __init__(self):
         self.hw_service_process: Optional[subprocess.Popen] = None
-        # Determine path to HardwareService.exe
-        if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
-            hw_bin_dir = os.path.join(sys._MEIPASS, "tools", "hw_service", "bin", "Release", "net10.0", "win-x64", "publish")
-        else:
-            hw_bin_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tools", "hw_service", "bin", "Release", "net10.0", "win-x64", "publish")
-        
+        # Determine path to HardwareService.exe (tools/ resolves correctly in
+        # both frozen and source modes via get_tools_dir()).
+        hw_bin_dir = os.path.join(
+            get_tools_dir(), "hw_service", "bin", "Release", "net10.0", "win-x64", "publish"
+        )
+
         self.hw_service_path = os.path.join(hw_bin_dir, "HardwareService.exe")
         
         self.db_path = get_db_path()
@@ -42,19 +58,49 @@ class TestingOrchestrator:
                 text=True,
                 creationflags=subprocess.CREATE_NO_WINDOW
             )
-            
-            # Wait for READY signal
-            while True:
-                line = self.hw_service_process.stdout.readline()
-                if "READY" in line:
-                    logger.info("HardwareService started and ready.")
-                    break
-                if not line:
-                    logger.error("HardwareService failed to start properly.")
-                    break
-                    
+
+            # Wait for the READY signal with a hard deadline. readline() itself
+            # blocks forever on a hung service, so read in a helper thread and
+            # bound the wait with a queue timeout instead.
+            ready_q: "queue.Queue[Optional[str]]" = queue.Queue()
+
+            def _reader(proc, q):
+                try:
+                    while True:
+                        line = proc.stdout.readline()
+                        if not line:
+                            q.put(None)  # EOF — process died
+                            return
+                        if "READY" in line:
+                            q.put("READY")
+                            return
+                except Exception:
+                    q.put(None)
+
+            reader = threading.Thread(
+                target=_reader, args=(self.hw_service_process, ready_q), daemon=True
+            )
+            reader.start()
+
+            try:
+                signal = ready_q.get(timeout=15)
+            except queue.Empty:
+                signal = "TIMEOUT"
+
+            if signal == "READY":
+                logger.info("HardwareService started and ready.")
+            else:
+                reason = "did not report READY within 15s" if signal == "TIMEOUT" else "exited before READY"
+                logger.error(f"HardwareService failed to start ({reason}).")
+                try:
+                    self.hw_service_process.kill()
+                except Exception:
+                    pass
+                self.hw_service_process = None
+
         except Exception as e:
             logger.error(f"Failed to start HardwareService: {e}")
+            self.hw_service_process = None
 
     def send_command(self, command: str):
         if self.hw_service_process and self.hw_service_process.poll() is None:
@@ -123,10 +169,31 @@ class TestingOrchestrator:
         self.send_command("STOP")
         # Ensure PresentMon is also killed if it didn't exit
         if hasattr(self, 'pm_proc') and self.pm_proc.poll() is None:
-            self.pm_proc.terminate()
+            try:
+                self.pm_proc.terminate()
+                self.pm_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                logger.warning("PresentMon did not terminate in 5s — kill().")
+                self.pm_proc.kill()
+            except Exception as e:
+                logger.error(f"Failed to stop PresentMon: {e}")
 
     def shutdown(self):
-        if self.hw_service_process and self.hw_service_process.poll() is None:
-            self.send_command("EXIT")
-            self.hw_service_process.wait(timeout=5)
-            logger.info("HardwareService shutdown complete.")
+        proc = self.hw_service_process
+        if proc and proc.poll() is None:
+            try:
+                self.send_command("EXIT")
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                logger.warning("HardwareService did not exit in 5s — kill().")
+                proc.kill()
+            except Exception as e:
+                logger.error(f"Failed to stop HardwareService: {e}")
+            finally:
+                for stream in (proc.stdin, proc.stdout):
+                    try:
+                        if stream:
+                            stream.close()
+                    except Exception:
+                        pass
+        logger.info("HardwareService shutdown complete.")

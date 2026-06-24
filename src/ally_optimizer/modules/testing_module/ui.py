@@ -1,6 +1,6 @@
 import customtkinter as ctk
 from typing import Optional
-from .orchestrator import TestingOrchestrator
+from .orchestrator import TestingOrchestrator, get_tools_dir
 from .db import init_db
 from .parser import BenchmarkParser
 from .analytics_ui import AnalyticsUI
@@ -20,6 +20,7 @@ class TestingModuleUI(ctk.CTkFrame):
         self.orchestrator = TestingOrchestrator()
         self._idle_cancel = False  # Flag to cancel idle test
         self._load_cancel = False  # Flag to cancel free recording
+        self._destroyed = False  # Set in destroy() to block late UI callbacks
         
         # ── Tabview with tabs ──
         self.tabview = ctk.CTkTabview(self, anchor="nw")
@@ -146,6 +147,32 @@ class TestingModuleUI(ctk.CTkFrame):
         self.analytics = AnalyticsUI(analytics_tab)
         self.analytics.pack(fill="both", expand=True)
 
+    # ── Thread-safe UI helper ─────────────────────────────────────────────
+
+    def _ui(self, fn, delay: int = 0):
+        """Schedule ``fn`` on the Tk main thread, guarding against teardown.
+
+        Background worker threads must never touch widgets directly. This routes
+        the update through ``after()`` and skips it if the frame is being (or has
+        been) destroyed, preventing ``TclError: invalid command name``.
+        """
+        if self._destroyed:
+            return
+
+        def _safe():
+            if self._destroyed:
+                return
+            try:
+                if self.winfo_exists():
+                    fn()
+            except Exception:
+                pass
+
+        try:
+            self.after(delay, _safe)
+        except Exception:
+            pass
+
     # ── Mode change handlers ──────────────────────────────────────────────
 
     def _on_load_mode_changed(self, value: str):
@@ -201,9 +228,9 @@ class TestingModuleUI(ctk.CTkFrame):
             run_id = f"run_{uuid.uuid4().hex[:6]}"
             
             self.orchestrator.start_service()
-            
-            def set_status(text, color="text_primary"):
-                self.after(0, lambda: self.status_label.configure(text=text, text_color=color))
+
+            def set_status(text, color="gray"):
+                self._ui(lambda: self.status_label.configure(text=text, text_color=color))
 
             # Phase 1: Idle
             self.orchestrator.start_idle_monitoring(run_id)
@@ -212,13 +239,13 @@ class TestingModuleUI(ctk.CTkFrame):
             
             # Phase 2: Load
             set_status("Status: Running Load (FFXV)...", "blue")
+            pm_path = os.path.join(get_tools_dir(), "PresentMon-2.4.1-x64.exe")
             if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
-                pm_path = os.path.join(sys._MEIPASS, "tools", "PresentMon-2.4.1-x64.exe")
+                # FFXV benchmark ships next to the .exe, not inside the bundle.
                 ffxv_path = os.path.join(os.path.dirname(sys.executable), "tools", "SquareEnix", "FINAL FANTASY XV BENCHMARK", "ffxv.exe")
             else:
-                pm_path = r"d:\Личное\ally-x-optimizer\tools\PresentMon-2.4.1-x64.exe"
-                ffxv_path = r"d:\Личное\ally-x-optimizer\tools\SquareEnix\FINAL FANTASY XV BENCHMARK\ffxv.exe"
-            
+                ffxv_path = os.path.join(get_tools_dir(), "SquareEnix", "FINAL FANTASY XV BENCHMARK", "ffxv.exe")
+
             self.orchestrator.start_load_monitoring(run_id, pm_path, ffxv_path)
             
             # Phase 3: Stop
@@ -241,16 +268,16 @@ class TestingModuleUI(ctk.CTkFrame):
                 res_text += "\n(Нет данных! Запустите программу в Боевом Режиме - требуются права Админа для PresentMon)"
                 
             set_status(res_text, "green")
-            self.after(0, lambda: self.start_btn.configure(state="normal"))
-            self.after(0, lambda: self.load_mode_selector.configure(state="normal"))
+            self._ui(lambda: self.start_btn.configure(state="normal"))
+            self._ui(lambda: self.load_mode_selector.configure(state="normal"))
             
             # Auto-refresh analytics
-            self.after(500, lambda: self.analytics._refresh_runs())
+            self._ui(self.analytics.refresh_runs, delay=500)
         except Exception as e:
             logger.error(f"Exception in _benchmark_thread: {e}", exc_info=True)
-            self.after(0, lambda: self.status_label.configure(text=f"Критическая Ошибка: {e}", text_color="red"))
-            self.after(0, lambda: self.start_btn.configure(state="normal"))
-            self.after(0, lambda: self.load_mode_selector.configure(state="normal"))
+            self._ui(lambda: self.status_label.configure(text=f"Критическая Ошибка: {e}", text_color="red"))
+            self._ui(lambda: self.start_btn.configure(state="normal"))
+            self._ui(lambda: self.load_mode_selector.configure(state="normal"))
 
     def _cancel_load(self):
         """Cancels free recording."""
@@ -269,11 +296,8 @@ class TestingModuleUI(ctk.CTkFrame):
             self.orchestrator.send_command(f"START_LOAD {run_id}")
             
             # Start PresentMon without binding to a specific process
-            if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
-                pm_path = os.path.join(sys._MEIPASS, "tools", "PresentMon-2.4.1-x64.exe")
-            else:
-                pm_path = r"d:\Личное\ally-x-optimizer\tools\PresentMon-2.4.1-x64.exe"
-            
+            pm_path = os.path.join(get_tools_dir(), "PresentMon-2.4.1-x64.exe")
+
             csv_path = os.path.join(os.path.dirname(self.orchestrator.db_path), f"pm_{run_id}.csv")
             self.orchestrator.pm_csv_path = csv_path
             
@@ -297,7 +321,7 @@ class TestingModuleUI(ctk.CTkFrame):
                 mins = int(elapsed) // 60
                 secs = int(elapsed) % 60
                 
-                self.after(0, lambda m=mins, s=secs: self.load_timer_label.configure(
+                self._ui(lambda m=mins, s=secs: self.load_timer_label.configure(
                     text=f"⏱ Запись: {m:02d}:{s:02d}"
                 ))
                 time.sleep(1)
@@ -308,7 +332,7 @@ class TestingModuleUI(ctk.CTkFrame):
             actual_duration = int(time.time() - start_time)
             
             def set_status(text, color):
-                self.after(0, lambda: self.status_label.configure(text=text, text_color=color))
+                self._ui(lambda: self.status_label.configure(text=text, text_color=color))
             
             set_status("Status: Parsing Results...", "blue")
             
@@ -331,20 +355,20 @@ class TestingModuleUI(ctk.CTkFrame):
                 res_text += f"\nAvg FPS: {results['fps_avg']} | 1% Low: {results['fps_1_low']}"
             
             set_status(res_text, "green")
-            self.after(0, lambda: self.load_timer_label.configure(text="Готово!"))
-            self.after(0, lambda: self.start_btn.configure(state="normal"))
-            self.after(0, lambda: self.load_cancel_btn.configure(state="disabled"))
-            self.after(0, lambda: self.load_mode_selector.configure(state="normal"))
+            self._ui(lambda: self.load_timer_label.configure(text="Готово!"))
+            self._ui(lambda: self.start_btn.configure(state="normal"))
+            self._ui(lambda: self.load_cancel_btn.configure(state="disabled"))
+            self._ui(lambda: self.load_mode_selector.configure(state="normal"))
             
             # Auto-refresh analytics
-            self.after(500, lambda: self.analytics._refresh_runs())
+            self._ui(self.analytics.refresh_runs, delay=500)
             
         except Exception as e:
             logger.error(f"Exception in _free_record_thread: {e}", exc_info=True)
-            self.after(0, lambda: self.status_label.configure(text=f"Ошибка: {e}", text_color="red"))
-            self.after(0, lambda: self.start_btn.configure(state="normal"))
-            self.after(0, lambda: self.load_cancel_btn.configure(state="disabled"))
-            self.after(0, lambda: self.load_mode_selector.configure(state="normal"))
+            self._ui(lambda: self.status_label.configure(text=f"Ошибка: {e}", text_color="red"))
+            self._ui(lambda: self.start_btn.configure(state="normal"))
+            self._ui(lambda: self.load_cancel_btn.configure(state="disabled"))
+            self._ui(lambda: self.load_mode_selector.configure(state="normal"))
 
     # ── Idle (Passive) Test ───────────────────────────────────────────────
 
@@ -360,18 +384,19 @@ class TestingModuleUI(ctk.CTkFrame):
         self.idle_mode_selector.configure(state="disabled")
         self.idle_status.configure(text="Status: Мониторинг покоя...", text_color="blue")
         self.idle_progress.set(0)
-        
-        threading.Thread(target=self._idle_test_thread, daemon=True).start()
-    
+
+        # Read Tk variable on the main thread, then hand the value to the worker.
+        mode = self.idle_mode_var.get()
+        threading.Thread(target=self._idle_test_thread, args=(mode,), daemon=True).start()
+
     def _cancel_idle(self):
         self._idle_cancel = True
-    
-    def _idle_test_thread(self):
+
+    def _idle_test_thread(self, mode: str):
         import logging
         import time
         logger = logging.getLogger(__name__)
-        
-        mode = self.idle_mode_var.get()
+
         is_indefinite = (mode == "Бессрочно")
         DURATION = None if is_indefinite else 600  # 10 minutes or indefinite
         
@@ -390,7 +415,7 @@ class TestingModuleUI(ctk.CTkFrame):
                     # Count UP — show elapsed time
                     mins = int(elapsed) // 60
                     secs = int(elapsed) % 60
-                    self.after(0, lambda m=mins, s=secs: self.idle_timer_label.configure(
+                    self._ui(lambda m=mins, s=secs: self.idle_timer_label.configure(
                         text=f"⏱ Прошло: {m:02d}:{s:02d}"
                     ))
                 else:
@@ -400,8 +425,8 @@ class TestingModuleUI(ctk.CTkFrame):
                     mins = int(remaining) // 60
                     secs = int(remaining) % 60
                     
-                    self.after(0, lambda p=progress: self.idle_progress.set(p))
-                    self.after(0, lambda m=mins, s=secs: self.idle_timer_label.configure(
+                    self._ui(lambda p=progress: self.idle_progress.set(p))
+                    self._ui(lambda m=mins, s=secs: self.idle_timer_label.configure(
                         text=f"Осталось: {m:02d}:{s:02d}"
                     ))
                 
@@ -429,26 +454,27 @@ class TestingModuleUI(ctk.CTkFrame):
             from .db import save_idle_summary
             save_idle_summary(run_id, actual_duration)
             
-            self.after(0, lambda: self.idle_status.configure(text=status_text, text_color=color))
-            self.after(0, lambda: self.idle_progress.set(1.0))
-            self.after(0, lambda: self.idle_timer_label.configure(text="Готово!"))
-            self.after(0, lambda: self.idle_start_btn.configure(state="normal"))
-            self.after(0, lambda: self.idle_cancel_btn.configure(state="disabled"))
-            self.after(0, lambda: self.idle_mode_selector.configure(state="normal"))
+            self._ui(lambda: self.idle_status.configure(text=status_text, text_color=color))
+            self._ui(lambda: self.idle_progress.set(1.0))
+            self._ui(lambda: self.idle_timer_label.configure(text="Готово!"))
+            self._ui(lambda: self.idle_start_btn.configure(state="normal"))
+            self._ui(lambda: self.idle_cancel_btn.configure(state="disabled"))
+            self._ui(lambda: self.idle_mode_selector.configure(state="normal"))
             
             # Auto-refresh analytics
-            self.after(500, lambda: self.analytics._refresh_runs())
+            self._ui(self.analytics.refresh_runs, delay=500)
             
         except Exception as e:
             logger.error(f"Exception in _idle_test_thread: {e}", exc_info=True)
-            self.after(0, lambda: self.idle_status.configure(text=f"Ошибка: {e}", text_color="red"))
-            self.after(0, lambda: self.idle_start_btn.configure(state="normal"))
-            self.after(0, lambda: self.idle_cancel_btn.configure(state="disabled"))
-            self.after(0, lambda: self.idle_mode_selector.configure(state="normal"))
+            self._ui(lambda: self.idle_status.configure(text=f"Ошибка: {e}", text_color="red"))
+            self._ui(lambda: self.idle_start_btn.configure(state="normal"))
+            self._ui(lambda: self.idle_cancel_btn.configure(state="disabled"))
+            self._ui(lambda: self.idle_mode_selector.configure(state="normal"))
 
     # ── Cleanup ───────────────────────────────────────────────────────────
 
     def destroy(self):
+        self._destroyed = True  # Block any queued UI callbacks before teardown
         self._idle_cancel = True
         self._load_cancel = True
         self.orchestrator.shutdown()

@@ -152,7 +152,11 @@ class AllyOptimizerApp(ctk.CTk):
         self._setup_keyboard_navigation()
         self._start_scan()
 
-        # --- Запуск фонового опроса геймпада ---
+        # --- Start the background gamepad poller ---
+        # A single poller for the whole app. Dialogs no longer spawn their own
+        # pollers (that caused a race over the global XInput event queue); they
+        # push their handlers onto a stack — see push/pop_gamepad_handler.
+        self._gp_handler_stack: list[dict] = []
         self._gamepad = GamepadPoller(
             button_callback=lambda btn: self.after(0, self._handle_gamepad_button, btn),
             stick_callback=lambda act: self.after(0, self._handle_gamepad_stick, act),
@@ -1042,9 +1046,9 @@ class AllyOptimizerApp(ctk.CTk):
             self._show_restore_warning()
 
     def _show_restore_warning(self) -> None:
-        """Модальное окно с предупреждением об отключении точки восстановления.
+        """Modal window warning about disabling the restore point.
 
-        Поддерживает навигацию геймпадом и стрелками клавиатуры.
+        Supports gamepad and keyboard-arrow navigation.
         """
         dialog = ctk.CTkToplevel(self)
         dialog.title("⚠️ Предупреждение")
@@ -1054,7 +1058,7 @@ class AllyOptimizerApp(ctk.CTk):
         dialog.transient(self)
         dialog.grab_set()
 
-        # Центрируем относительно главного окна
+        # Center relative to the main window
         dialog.after(10, lambda: dialog.focus_force())
 
         ctk.CTkLabel(
@@ -1103,8 +1107,9 @@ class AllyOptimizerApp(ctk.CTk):
             _close_dialog()
 
         def _close_dialog() -> None:
-            _dialog_gamepad.stop()
-            dialog.destroy()
+            self.pop_gamepad_handler(_gp_entry)
+            if dialog.winfo_exists():
+                dialog.destroy()
 
         btn_cancel = ctk.CTkButton(
             btn_frame,
@@ -1121,9 +1126,9 @@ class AllyOptimizerApp(ctk.CTk):
         )
         btn_cancel.pack(side="left", padx=10)
 
-        # --- Навигация геймпадом и стрелками ---
+        # --- Gamepad and arrow-key navigation ---
         buttons = [btn_confirm, btn_cancel]
-        focus_idx = {"current": 1}  # Начинаем на «Отмена» (безопасный выбор)
+        focus_idx = {"current": 1}  # Start on "Cancel" (the safe choice)
 
         def _highlight(idx: int) -> None:
             for i, btn in enumerate(buttons):
@@ -1169,15 +1174,12 @@ class AllyOptimizerApp(ctk.CTk):
             elif action in ("DPAD_RIGHT", "DPAD_DOWN"):
                 dialog.after(0, _move, 1)
 
-        _dialog_gamepad = GamepadPoller(
-            button_callback=_on_gp_button,
-            stick_callback=_on_gp_stick,
-        )
-        _dialog_gamepad.start()
+        _gp_entry = self.push_gamepad_handler(button=_on_gp_button, stick=_on_gp_stick)
+        dialog.protocol("WM_DELETE_WINDOW", _close_dialog)
 
         dialog.after(100, _highlight, 1)
 
-        # --- Обратный отсчёт ---
+        # --- Countdown ---
         def _tick() -> None:
             if not dialog.winfo_exists():
                 return
@@ -1194,7 +1196,7 @@ class AllyOptimizerApp(ctk.CTk):
                     command=_on_confirm,
                     border_color=_COLORS["danger"],
                 )
-                # Обновим подсветку, если фокус на этой кнопке
+                # Refresh the highlight if focus is on this button
                 _highlight(focus_idx["current"])
 
         dialog.after(1000, _tick)
@@ -1204,7 +1206,7 @@ class AllyOptimizerApp(ctk.CTk):
     # -----------------------------------------------------------------------
 
     def _show_about_dialog(self) -> None:
-        """Диалог «О программе» с поддержкой геймпада."""
+        """The "About" dialog with gamepad support."""
         dialog = ctk.CTkToplevel(self)
         dialog.title("О программе")
         dialog.geometry("420x280")
@@ -1245,8 +1247,9 @@ class AllyOptimizerApp(ctk.CTk):
         ).pack(pady=(0, 20), fill="x")
 
         def _close() -> None:
-            _about_gamepad.stop()
-            dialog.destroy()
+            self.pop_gamepad_handler(_gp_entry)
+            if dialog.winfo_exists():
+                dialog.destroy()
 
         btn_close = ctk.CTkButton(
             dialog,
@@ -1264,21 +1267,18 @@ class AllyOptimizerApp(ctk.CTk):
         btn_close.pack()
         btn_close.focus_set()
 
-        # Стрелки / Enter / Escape → закрыть
+        # Arrows / Enter / Escape → close
         dialog.bind("<Return>", lambda e: _close())
         dialog.bind("<space>", lambda e: _close())
         dialog.bind("<Escape>", lambda e: _close())
 
-        # Геймпад: A или B → закрыть
+        # Gamepad: A or B → close
         def _on_gp_button(btn_name: str) -> None:
             if btn_name in ("A", "B"):
                 dialog.after(0, _close)
 
-        _about_gamepad = GamepadPoller(
-            button_callback=_on_gp_button,
-            stick_callback=lambda _: None,
-        )
-        _about_gamepad.start()
+        _gp_entry = self.push_gamepad_handler(button=_on_gp_button, stick=lambda _: None)
+        dialog.protocol("WM_DELETE_WINDOW", _close)
 
     # -----------------------------------------------------------------------
     #  Геймпад-навигация
@@ -1332,6 +1332,31 @@ class AllyOptimizerApp(ctk.CTk):
             return "tweaks"
         return None
 
+    # ── Input handler stack (for modal dialogs) ──────────────────────────
+
+    def push_gamepad_handler(self, button=None, stick=None) -> dict:
+        """Registers a dialog's input handlers on top of the stack.
+
+        While an entry is on the stack the single shared poller routes all
+        button/stick events to it instead of the main window. Returns the entry
+        so the caller can remove exactly its own handler later.
+        """
+        entry = {"button": button, "stick": stick}
+        self._gp_handler_stack.append(entry)
+        return entry
+
+    def pop_gamepad_handler(self, entry: dict | None = None) -> None:
+        """Removes a previously pushed handler. Safe to call more than once."""
+        if not self._gp_handler_stack:
+            return
+        if entry is None:
+            self._gp_handler_stack.pop()
+        else:
+            try:
+                self._gp_handler_stack.remove(entry)
+            except ValueError:
+                pass
+
     def _handle_gamepad_button(self, button_name: str) -> None:
         """Handles physical gamepad button presses.
 
@@ -1342,6 +1367,12 @@ class AllyOptimizerApp(ctk.CTk):
         - LB/RB → switch tabs
         - X/Y → select all / deselect all
         """
+        # A modal dialog on the stack gets first dibs on the input.
+        if self._gp_handler_stack:
+            handler = self._gp_handler_stack[-1].get("button")
+            if handler:
+                handler(button_name)
+            return
         if self._is_cleaning:
             return
         # Ignore input while a modal window is open (Toplevel with grab_set)
@@ -1413,16 +1444,22 @@ class AllyOptimizerApp(ctk.CTk):
                     focused._dropdown_menu.open()
 
     def _handle_gamepad_stick(self, action_name: str) -> None:
-        """Обрабатывает преобразованные события аналоговых стиков.
+        """Handles the discretized analog-stick events.
 
-        Использует XY Focus Manager для пространственной навигации
-        вместо линейного перебора виджетов.
+        Uses the XY Focus Manager for spatial navigation instead of
+        linear widget cycling.
         """
+        # Delegate to a modal dialog's handler if one is active.
+        if self._gp_handler_stack:
+            handler = self._gp_handler_stack[-1].get("stick")
+            if handler:
+                handler(action_name)
+            return
         if self._is_cleaning:
             return
         if self.grab_current() is not None and self.grab_current() != self:
             return
-            
+
         direction_map = {
             "DPAD_UP": "UP",
             "DPAD_DOWN": "DOWN",
@@ -1434,7 +1471,10 @@ class AllyOptimizerApp(ctk.CTk):
             self._focus_mgr.move(direction)
 
     def _handle_gamepad_right_stick(self, x: float, y: float) -> None:
-        """Обрабатывает скроллинг правым стиком."""
+        """Handles scrolling with the right stick."""
+        # Modal dialogs don't use right-stick scrolling — swallow it while open.
+        if self._gp_handler_stack:
+            return
         if self._is_cleaning:
             return
         if self.grab_current() is not None and self.grab_current() != self:
@@ -1443,7 +1483,7 @@ class AllyOptimizerApp(ctk.CTk):
         focused = self._focus_mgr._get_current_focus()
         scroll_frame = None
         
-        # 1. Ищем скролл-контейнер вокруг текущего фокуса
+        # 1. Look for a scroll container around the current focus
         if focused:
             parent = focused.master
             while parent is not None:
@@ -1466,11 +1506,11 @@ class AllyOptimizerApp(ctk.CTk):
                 return None
             scroll_frame = _find_scroll(self)
                 
-        # Выполняем скроллинг
+        # Perform the scroll
         if scroll_frame and hasattr(scroll_frame, "_parent_canvas"):
             try:
                 if abs(y) > 0.2:
-                    # y > 0 (вверх) -> скролл вверх (-1)
+                    # y > 0 (up) -> scroll up (-1)
                     units = -2 if y > 0 else 2
                     scroll_frame._parent_canvas.yview_scroll(units, "units")
             except Exception:

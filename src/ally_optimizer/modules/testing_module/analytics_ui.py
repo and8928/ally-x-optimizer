@@ -203,6 +203,10 @@ class AnalyticsUI(ctk.CTkFrame):
 
     # ── Data loading ──────────────────────────────────────────────────────
 
+    def refresh_runs(self):
+        """Public entry point to reload all runs (safe to call from other UIs)."""
+        self._refresh_runs()
+
     def _refresh_runs(self):
         """Reloads all runs from the database."""
         # Load benchmark runs

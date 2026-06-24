@@ -1,6 +1,7 @@
 import sqlite3
 import os
 import logging
+from contextlib import closing
 from typing import Optional
 
 import sys
@@ -18,76 +19,76 @@ else:
 def init_db(db_path: str = DB_PATH):
     """Initializes the SQLite database with required tables."""
     try:
-        conn = sqlite3.connect(db_path)
-        cursor = conn.cursor()
-        
-        # Table for C# service to write high-frequency telemetry
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS HardwareLogs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                run_id TEXT NOT NULL,
-                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-                phase TEXT NOT NULL,
-                sensors_json TEXT NOT NULL
-            )
-        ''')
-        
-        # Table for Python to write aggregated benchmark results
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS SummaryResults (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                run_id TEXT NOT NULL,
-                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-                benchmark_name TEXT NOT NULL,
-                fps_avg REAL,
-                fps_1_low REAL,
-                fps_01_low REAL,
-                score REAL
-            )
-        ''')
-        
-        # Table for per-frame data from PresentMon
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS FrameLogs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                run_id TEXT NOT NULL,
-                time_in_seconds REAL,
-                ms_between_presents REAL,
-                ms_between_display_change REAL,
-                ms_until_render_complete REAL,
-                ms_gpu_active REAL
-            )
-        ''')
-        
-        # Index to speed up querying frame logs by run_id
-        cursor.execute('CREATE INDEX IF NOT EXISTS idx_framelogs_runid ON FrameLogs(run_id)')
-        
-        # Table for idle (passive) test summaries
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS IdleSummary (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                run_id TEXT NOT NULL,
-                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-                duration_seconds INTEGER NOT NULL,
-                cpu_load_avg REAL,
-                gpu_load_avg REAL,
-                cpu_temp_avg REAL,
-                gpu_temp_avg REAL,
-                ram_used_avg REAL,
-                gpu_mem_used_avg REAL,
-                sample_count INTEGER,
-                battery_power_avg REAL
-            )
-        ''')
-        
-        # Safely attempt to add battery_power_avg if table existed before
-        try:
-            cursor.execute('ALTER TABLE IdleSummary ADD COLUMN battery_power_avg REAL')
-        except Exception:
-            pass # Column likely already exists
-        
-        conn.commit()
-        conn.close()
+        with closing(sqlite3.connect(db_path)) as conn:
+            with conn:
+                cursor = conn.cursor()
+
+                # Table for C# service to write high-frequency telemetry
+                cursor.execute('''
+                    CREATE TABLE IF NOT EXISTS HardwareLogs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        run_id TEXT NOT NULL,
+                        timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        phase TEXT NOT NULL,
+                        sensors_json TEXT NOT NULL
+                    )
+                ''')
+
+                # Table for Python to write aggregated benchmark results
+                cursor.execute('''
+                    CREATE TABLE IF NOT EXISTS SummaryResults (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        run_id TEXT NOT NULL,
+                        timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        benchmark_name TEXT NOT NULL,
+                        fps_avg REAL,
+                        fps_1_low REAL,
+                        fps_01_low REAL,
+                        score REAL
+                    )
+                ''')
+
+                # Table for per-frame data from PresentMon
+                cursor.execute('''
+                    CREATE TABLE IF NOT EXISTS FrameLogs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        run_id TEXT NOT NULL,
+                        time_in_seconds REAL,
+                        ms_between_presents REAL,
+                        ms_between_display_change REAL,
+                        ms_until_render_complete REAL,
+                        ms_gpu_active REAL
+                    )
+                ''')
+
+                # Index to speed up querying frame logs by run_id
+                cursor.execute('CREATE INDEX IF NOT EXISTS idx_framelogs_runid ON FrameLogs(run_id)')
+
+                # Table for idle (passive) test summaries — battery_power_avg is
+                # part of the schema from the start, so no ALTER migration needed.
+                cursor.execute('''
+                    CREATE TABLE IF NOT EXISTS IdleSummary (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        run_id TEXT NOT NULL,
+                        timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        duration_seconds INTEGER NOT NULL,
+                        cpu_load_avg REAL,
+                        gpu_load_avg REAL,
+                        cpu_temp_avg REAL,
+                        gpu_temp_avg REAL,
+                        ram_used_avg REAL,
+                        gpu_mem_used_avg REAL,
+                        sample_count INTEGER,
+                        battery_power_avg REAL
+                    )
+                ''')
+
+                # Migration for databases created before battery_power_avg existed:
+                # add the column only if it is actually missing (no blind except).
+                existing_cols = {row[1] for row in cursor.execute("PRAGMA table_info(IdleSummary)")}
+                if "battery_power_avg" not in existing_cols:
+                    cursor.execute('ALTER TABLE IdleSummary ADD COLUMN battery_power_avg REAL')
+
         logger.info(f"Database initialized successfully at {db_path}")
     except Exception as e:
         logger.error(f"Failed to initialize database: {e}")
@@ -98,14 +99,12 @@ def get_db_path() -> str:
 def save_summary(run_id: str, benchmark_name: str, fps_avg: float, fps_1_low: float, fps_01_low: float = 0.0, score: float = 0.0):
     """Saves the final parsed benchmark results to the SummaryResults table."""
     try:
-        conn = sqlite3.connect(DB_PATH)
-        cursor = conn.cursor()
-        cursor.execute('''
-            INSERT INTO SummaryResults (run_id, benchmark_name, fps_avg, fps_1_low, fps_01_low, score)
-            VALUES (?, ?, ?, ?, ?, ?)
-        ''', (run_id, benchmark_name, fps_avg, fps_1_low, fps_01_low, score))
-        conn.commit()
-        conn.close()
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            with conn:
+                conn.execute('''
+                    INSERT INTO SummaryResults (run_id, benchmark_name, fps_avg, fps_1_low, fps_01_low, score)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                ''', (run_id, benchmark_name, fps_avg, fps_1_low, fps_01_low, score))
         logger.info(f"Saved summary for run {run_id}")
     except Exception as e:
         logger.error(f"Failed to save summary: {e}")
@@ -118,9 +117,6 @@ def save_frametimes(run_id: str, csv_filepath: str):
         return
         
     try:
-        conn = sqlite3.connect(DB_PATH)
-        cursor = conn.cursor()
-        
         records = []
         with open(csv_filepath, 'r', encoding='utf-8') as f:
             reader = csv.DictReader(f)
@@ -131,27 +127,26 @@ def save_frametimes(run_id: str, csv_filepath: str):
                     ms_between_display = float(row.get('msBetweenDisplayChange', 0) or 0)
                     ms_render = float(row.get('msUntilRenderComplete', 0) or 0)
                     ms_gpu = float(row.get('msGPUActive', 0) or 0)
-                    
+
                     records.append((
-                        run_id, 
-                        time_in_seconds, 
-                        ms_between_presents, 
-                        ms_between_display, 
-                        ms_render, 
+                        run_id,
+                        time_in_seconds,
+                        ms_between_presents,
+                        ms_between_display,
+                        ms_render,
                         ms_gpu
                     ))
                 except ValueError:
                     pass
-                    
+
         if records:
-            cursor.executemany('''
-                INSERT INTO FrameLogs (run_id, time_in_seconds, ms_between_presents, ms_between_display_change, ms_until_render_complete, ms_gpu_active)
-                VALUES (?, ?, ?, ?, ?, ?)
-            ''', records)
-            conn.commit()
+            with closing(sqlite3.connect(DB_PATH)) as conn:
+                with conn:
+                    conn.executemany('''
+                        INSERT INTO FrameLogs (run_id, time_in_seconds, ms_between_presents, ms_between_display_change, ms_until_render_complete, ms_gpu_active)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                    ''', records)
             logger.info(f"Saved {len(records)} frame logs for run {run_id}")
-            
-        conn.close()
     except Exception as e:
         logger.error(f"Failed to save frame logs: {e}")
 
@@ -164,25 +159,23 @@ def save_idle_summary(run_id: str, duration_seconds: int):
         return
     
     try:
-        conn = sqlite3.connect(DB_PATH)
-        cursor = conn.cursor()
-        cursor.execute('''
-            INSERT INTO IdleSummary (run_id, duration_seconds, cpu_load_avg, gpu_load_avg,
-                                     cpu_temp_avg, gpu_temp_avg, ram_used_avg, gpu_mem_used_avg, sample_count, battery_power_avg)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ''', (
-            run_id, duration_seconds,
-            hw_stats.get('cpu_load_avg', 0),
-            hw_stats.get('gpu_load_avg', 0),
-            hw_stats.get('cpu_temp_avg', 0),
-            hw_stats.get('gpu_temp_avg', 0),
-            hw_stats.get('ram_used_avg', 0),
-            hw_stats.get('gpu_mem_used_avg', 0),
-            hw_stats.get('sample_count', 0),
-            hw_stats.get('battery_power_avg', 0)
-        ))
-        conn.commit()
-        conn.close()
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            with conn:
+                conn.execute('''
+                    INSERT INTO IdleSummary (run_id, duration_seconds, cpu_load_avg, gpu_load_avg,
+                                             cpu_temp_avg, gpu_temp_avg, ram_used_avg, gpu_mem_used_avg, sample_count, battery_power_avg)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ''', (
+                    run_id, duration_seconds,
+                    hw_stats.get('cpu_load_avg', 0),
+                    hw_stats.get('gpu_load_avg', 0),
+                    hw_stats.get('cpu_temp_avg', 0),
+                    hw_stats.get('gpu_temp_avg', 0),
+                    hw_stats.get('ram_used_avg', 0),
+                    hw_stats.get('gpu_mem_used_avg', 0),
+                    hw_stats.get('sample_count', 0),
+                    hw_stats.get('battery_power_avg', 0)
+                ))
         logger.info(f"Saved idle summary for run {run_id}")
     except Exception as e:
         logger.error(f"Failed to save idle summary: {e}")
@@ -192,14 +185,13 @@ def get_run_hardware_stats_idle(run_id: str):
     """Aggregates hardware sensor data from HardwareLogs for an idle test (phase='IdleTest')."""
     import json
     try:
-        conn = sqlite3.connect(DB_PATH)
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT sensors_json FROM HardwareLogs WHERE run_id = ? AND phase = 'IdleTest'",
-            (run_id,)
-        )
-        rows = cursor.fetchall()
-        conn.close()
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT sensors_json FROM HardwareLogs WHERE run_id = ? AND phase = 'IdleTest'",
+                (run_id,)
+            )
+            rows = cursor.fetchall()
 
         if not rows:
             return None
@@ -268,16 +260,15 @@ def get_run_hardware_stats_idle(run_id: str):
 def get_all_idle_runs():
     """Returns all idle test summaries."""
     try:
-        conn = sqlite3.connect(DB_PATH)
-        cursor = conn.cursor()
-        cursor.execute('''
-            SELECT run_id, timestamp, duration_seconds, cpu_load_avg, gpu_load_avg,
-                   cpu_temp_avg, gpu_temp_avg, ram_used_avg, gpu_mem_used_avg, sample_count, battery_power_avg
-            FROM IdleSummary
-            ORDER BY timestamp DESC
-        ''')
-        rows = cursor.fetchall()
-        conn.close()
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT run_id, timestamp, duration_seconds, cpu_load_avg, gpu_load_avg,
+                       cpu_temp_avg, gpu_temp_avg, ram_used_avg, gpu_mem_used_avg, sample_count, battery_power_avg
+                FROM IdleSummary
+                ORDER BY timestamp DESC
+            ''')
+            rows = cursor.fetchall()
         return rows
     except Exception as e:
         logger.error(f"Failed to get idle runs: {e}")
@@ -289,15 +280,14 @@ def get_all_idle_runs():
 def get_all_runs():
     """Returns a list of all run_ids with their timestamps and benchmark names."""
     try:
-        conn = sqlite3.connect(DB_PATH)
-        cursor = conn.cursor()
-        cursor.execute('''
-            SELECT run_id, timestamp, benchmark_name, fps_avg, fps_1_low
-            FROM SummaryResults
-            ORDER BY timestamp DESC
-        ''')
-        rows = cursor.fetchall()
-        conn.close()
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT run_id, timestamp, benchmark_name, fps_avg, fps_1_low
+                FROM SummaryResults
+                ORDER BY timestamp DESC
+            ''')
+            rows = cursor.fetchall()
         return rows  # List of (run_id, timestamp, benchmark_name, fps_avg, fps_1_low)
     except Exception as e:
         logger.error(f"Failed to get runs: {e}")
@@ -307,11 +297,10 @@ def get_all_runs():
 def get_run_summary(run_id: str):
     """Returns summary data for a specific run."""
     try:
-        conn = sqlite3.connect(DB_PATH)
-        cursor = conn.cursor()
-        cursor.execute('SELECT * FROM SummaryResults WHERE run_id = ?', (run_id,))
-        row = cursor.fetchone()
-        conn.close()
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            cursor = conn.cursor()
+            cursor.execute('SELECT * FROM SummaryResults WHERE run_id = ?', (run_id,))
+            row = cursor.fetchone()
         if row:
             return {
                 "run_id": row[1],
@@ -335,14 +324,13 @@ def get_run_hardware_stats(run_id: str):
     """
     import json
     try:
-        conn = sqlite3.connect(DB_PATH)
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT sensors_json FROM HardwareLogs WHERE run_id = ? AND phase = 'Load'",
-            (run_id,)
-        )
-        rows = cursor.fetchall()
-        conn.close()
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT sensors_json FROM HardwareLogs WHERE run_id = ? AND phase = 'Load'",
+                (run_id,)
+            )
+            rows = cursor.fetchall()
 
         if not rows:
             return None
@@ -419,18 +407,17 @@ def get_run_frametime_stats(run_id: str):
     """
     import math
     try:
-        conn = sqlite3.connect(DB_PATH)
-        cursor = conn.cursor()
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            cursor = conn.cursor()
 
-        # Get all frametimes, skip first 30 seconds (loading screens)
-        cursor.execute('''
-            SELECT ms_between_presents, ms_gpu_active, ms_until_render_complete
-            FROM FrameLogs
-            WHERE run_id = ? AND time_in_seconds > 30 AND ms_between_presents > 0
-            ORDER BY time_in_seconds
-        ''', (run_id,))
-        rows = cursor.fetchall()
-        conn.close()
+            # Get all frametimes, skip first 30 seconds (loading screens)
+            cursor.execute('''
+                SELECT ms_between_presents, ms_gpu_active, ms_until_render_complete
+                FROM FrameLogs
+                WHERE run_id = ? AND time_in_seconds > 30 AND ms_between_presents > 0
+                ORDER BY time_in_seconds
+            ''', (run_id,))
+            rows = cursor.fetchall()
 
         if not rows:
             return None
@@ -543,14 +530,13 @@ def get_idle_per_module_stats(run_id: str):
     """
     import json
     try:
-        conn = sqlite3.connect(DB_PATH)
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT sensors_json FROM HardwareLogs WHERE run_id = ? AND phase = 'IdleTest'",
-            (run_id,)
-        )
-        rows = cursor.fetchall()
-        conn.close()
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT sensors_json FROM HardwareLogs WHERE run_id = ? AND phase = 'IdleTest'",
+                (run_id,)
+            )
+            rows = cursor.fetchall()
 
         if not rows:
             return None
