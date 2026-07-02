@@ -51,8 +51,16 @@ class XYFocusManager:
         self._root = root
         self._focused_widget: ctk.CTkBaseClass | None = None
 
+        # Ordered (left→right) panel-container getters for deterministic
+        # LEFT/RIGHT hopping between regions (e.g. sidebar ↔ active tab).
+        self._panel_getters: list = []
+
         # Map: id(widget) → original border styles (to restore the highlight)
         self._original_borders: dict[int, tuple[str, int]] = {}
+        # Map: id(widget) → original text color (checkbox-like widgets repaint
+        # their border with fg_color when checked, hiding the border highlight,
+        # so we also recolor the label text as a state-independent indicator).
+        self._original_text: dict[int, str] = {}
 
         # Subscribe to global focus events for visualization
         root.bind_all("<FocusIn>", self._on_focus_in, add="+")
@@ -80,9 +88,137 @@ class XYFocusManager:
         if not candidates:
             return
 
+        # Horizontal moves are panel-aware: navigate within the current panel
+        # and only hop to a neighbouring panel at the panel's edge. This makes
+        # "enter the right pane / go back to sidebar" reliable across the big
+        # vertical gap between columns, without falsely hopping while moving
+        # between two adjacent controls inside the same panel.
+        if direction in ("LEFT", "RIGHT") and self._panel_getters:
+            if self._move_horizontal(current, candidates, direction):
+                return
+
         best = self._find_nearest(current, candidates, direction)
         if best is not None:
             self._set_focus(best)
+
+    # ------------------------------------------------------------------
+    #  Panel-aware navigation (sidebar ↔ active tab content)
+    # ------------------------------------------------------------------
+
+    def set_panels(self, panel_getters: list) -> None:
+        """Registers ordered (left→right) container getters.
+
+        Each getter returns a container widget (or ``None``). A LEFT/RIGHT move
+        that cannot stay meaningfully inside the current panel hops into the
+        adjacent one. Passing an empty list disables hopping (pure XY nav).
+        """
+        self._panel_getters = list(panel_getters)
+
+    def _resolved_panels(self) -> list:
+        panels = []
+        for getter in self._panel_getters:
+            try:
+                panels.append(getter())
+            except Exception:
+                panels.append(None)
+        return panels
+
+    @staticmethod
+    def _is_descendant(widget: tk.Widget, container: tk.Widget | None) -> bool:
+        """True if ``widget`` is ``container`` or nested inside it.
+
+        Uses Tk widget pathnames (hierarchical, e.g. ``.a.b.c``) so it stays
+        correct even when CustomTkinter reparents children of a
+        ``CTkScrollableFrame`` into an internal canvas frame.
+        """
+        if container is None or widget is None:
+            return False
+        try:
+            wp = str(widget)
+            cp = str(container)
+            return wp == cp or wp.startswith(cp + ".")
+        except Exception:
+            return False
+
+    def _panel_index(self, widget: tk.Widget, panels: list) -> int | None:
+        for i, container in enumerate(panels):
+            if self._is_descendant(widget, container):
+                return i
+        return None
+
+    def _first_focusable_in(
+        self,
+        container: tk.Widget | None,
+        near_y: int | None = None,
+    ) -> ctk.CTkBaseClass | None:
+        """Returns a focusable widget inside ``container``.
+
+        Prefers the one closest to ``near_y`` (so entering a panel lands near
+        the current vertical position), falling back to the top-most.
+        """
+        if container is None:
+            return None
+        found: list[ctk.CTkBaseClass] = []
+        self._walk_widgets(container, found)
+        if not found:
+            return None
+        if near_y is None:
+            return min(found, key=lambda w: self._get_center(w)[1])
+        return min(
+            found,
+            key=lambda w: (abs(self._get_center(w)[1] - near_y), self._get_center(w)[1]),
+        )
+
+    def _move_horizontal(
+        self,
+        current: ctk.CTkBaseClass,
+        candidates: list[ctk.CTkBaseClass],
+        direction: str,
+    ) -> bool:
+        """Handles a LEFT/RIGHT move with panel awareness.
+
+        Returns ``True`` if the move was handled (focus set, or intentionally
+        kept at an outer edge). Returns ``False`` only when ``current`` is not
+        inside any registered panel, letting the caller fall back to plain
+        geometric navigation.
+        """
+        panels = self._resolved_panels()
+        ci = self._panel_index(current, panels)
+        if ci is None:
+            return False  # not in a panel — defer to global geometry
+
+        # Prefer the nearest *genuinely horizontal* neighbour within the same
+        # panel. The horizontal cone (|dx| ≥ |dy|) is essential: widgets in a
+        # vertical column (e.g. the sidebar checkboxes) have slightly different
+        # centre-x due to varying label widths, and without the cone a widget
+        # one row below would count as "to the right" and block the panel hop.
+        cx, cy = self._get_center(current)
+        same_panel = []
+        for w in candidates:
+            if w is current or self._panel_index(w, panels) != ci:
+                continue
+            wx, wy = self._get_center(w)
+            dx, dy = wx - cx, wy - cy
+            if not self._is_in_direction(dx, dy, direction):
+                continue
+            if abs(dx) < abs(dy):
+                continue  # predominantly vertical — not a same-row move
+            same_panel.append(w)
+
+        best_same = self._find_nearest(current, same_panel, direction)
+        if best_same is not None:
+            self._set_focus(best_same)
+            return True
+
+        # At the panel edge: hop into the adjacent panel (near the current row).
+        ti = ci + (1 if direction == "RIGHT" else -1)
+        if 0 <= ti < len(panels):
+            target = self._first_focusable_in(
+                panels[ti], near_y=self._get_center(current)[1]
+            )
+            if target is not None:
+                self._set_focus(target)
+        return True  # handled (no wrap-around past the outermost panels)
 
     def engage(self) -> None:
         """No-op (kept for backward compatibility).
@@ -162,8 +298,10 @@ class XYFocusManager:
             ctk.CTkEntry,
             ctk.CTkComboBox,
             ctk.CTkOptionMenu,
-            ctk.CTkSegmentedButton,
         )
+        # NB: CTkSegmentedButton is intentionally absent — it exposes its
+        # segments as inner CTkButtons, which are the real navigation targets.
+        # Skipping the container avoids a redundant focus stop between segments.
         if not isinstance(widget, focusable_types):
             return False
 
@@ -357,6 +495,17 @@ class XYFocusManager:
         except Exception:
             pass  # Некоторые виджеты не поддерживают border_color
 
+        # Checkbox-like widgets recolor their border to fg_color when checked,
+        # which hides the gold border. Recolor the label text too so the focus
+        # is visible regardless of the check state.
+        if isinstance(widget, (ctk.CTkCheckBox, ctk.CTkSwitch, ctk.CTkRadioButton)):
+            try:
+                if wid not in self._original_text:
+                    self._original_text[wid] = widget.cget("text_color")
+                widget.configure(text_color=_FOCUS_BORDER_COLOR)
+            except Exception:
+                pass
+
     def _on_focus_out(self, event: tk.Event) -> None:
         """Снимает подсветку при потере фокуса."""
         widget = event.widget
@@ -368,5 +517,11 @@ class XYFocusManager:
                     border_color=orig_color,
                     border_width=orig_width,
                 )
+            except Exception:
+                pass
+        if wid in self._original_text:
+            orig_text_color = self._original_text.pop(wid)
+            try:
+                widget.configure(text_color=orig_text_color)
             except Exception:
                 pass

@@ -629,17 +629,41 @@ def revert_z2_vbs_disable(log: LogCallback = _default_log, dry_run: bool = False
             success = False
     return success
 
-def _run_ps_command(cmd: str, desc: str, log: LogCallback, dry_run: bool) -> bool:
+def _run_ps_command(
+    cmd: str,
+    desc: str,
+    log: LogCallback,
+    dry_run: bool,
+    *,
+    soft: bool = False,
+) -> bool:
+
     if dry_run:
         log(f"   [DRY RUN] PowerShell: {cmd}")
         return True
     try:
-        subprocess.run(["powershell", "-NoProfile", "-Command", cmd], capture_output=True, check=True)
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", cmd],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except Exception as e:  # launch failure (powershell missing, etc.)
+        log(f"   ❌ Не удалось запустить PowerShell ({desc}): {e}")
+        return False
+
+    if result.returncode == 0:
         log(f"   ✅ {desc}")
         return True
-    except subprocess.CalledProcessError as e:
-        log(f"   ❌ Ошибка PowerShell ({desc}): {e}")
-        return False
+
+    err_lines = [ln for ln in (result.stderr or "").splitlines() if ln.strip()]
+    detail = err_lines[-1].strip() if err_lines else f"код выхода {result.returncode}"
+    if soft:
+        log(f"   ⚠️ {desc}: пропущено ({detail})")
+        return True
+    log(f"   ❌ Ошибка PowerShell ({desc}): {detail}")
+    return False
 
 def apply_z2_memory_compression(log: LogCallback = _default_log, dry_run: bool = False) -> bool:
     log("🔧 [Z2] Отключение Сжатия памяти...")
@@ -652,15 +676,15 @@ def revert_z2_memory_compression(log: LogCallback = _default_log, dry_run: bool 
 def apply_z2_amd_events(log: LogCallback = _default_log, dry_run: bool = False) -> bool:
     log("🔧 [Z2] Деактивация AMD External Events Utility...")
     success = True
-    success &= _run_ps_command('Stop-Service -Name "AmdExternalEventsUtility" -Force -ErrorAction SilentlyContinue', "Служба остановлена", log, dry_run)
-    success &= _run_ps_command('Set-Service -Name "AmdExternalEventsUtility" -StartupType Disabled -ErrorAction SilentlyContinue', "Служба отключена", log, dry_run)
+    success &= _run_ps_command('Stop-Service -Name "AmdExternalEventsUtility" -Force -ErrorAction SilentlyContinue', "Служба остановлена", log, dry_run, soft=True)
+    success &= _run_ps_command('Set-Service -Name "AmdExternalEventsUtility" -StartupType Disabled -ErrorAction SilentlyContinue', "Служба отключена", log, dry_run, soft=True)
     return success
 
 def revert_z2_amd_events(log: LogCallback = _default_log, dry_run: bool = False) -> bool:
     log("↩️ [Z2] Активация AMD External Events Utility...")
     success = True
-    success &= _run_ps_command('Set-Service -Name "AmdExternalEventsUtility" -StartupType Automatic -ErrorAction SilentlyContinue', "Автозапуск службы включен", log, dry_run)
-    success &= _run_ps_command('Start-Service -Name "AmdExternalEventsUtility" -ErrorAction SilentlyContinue', "Служба запущена", log, dry_run)
+    success &= _run_ps_command('Set-Service -Name "AmdExternalEventsUtility" -StartupType Automatic -ErrorAction SilentlyContinue', "Автозапуск службы включен", log, dry_run, soft=True)
+    success &= _run_ps_command('Start-Service -Name "AmdExternalEventsUtility" -ErrorAction SilentlyContinue', "Служба запущена", log, dry_run, soft=True)
     return success
 
 def apply_z2_fso_gamedvr(log: LogCallback = _default_log, dry_run: bool = False) -> bool:
@@ -724,15 +748,15 @@ def revert_z2_mpo_ulps(log: LogCallback = _default_log, dry_run: bool = False) -
 def apply_z2_etw_telemetry(log: LogCallback = _default_log, dry_run: bool = False) -> bool:
     log("🔧 [Z2] Отключение службы DiagTrack (ETW)...")
     success = True
-    success &= _run_ps_command('Stop-Service -Name "DiagTrack" -Force -ErrorAction SilentlyContinue', "Служба остановлена", log, dry_run)
-    success &= _run_ps_command('Set-Service -Name "DiagTrack" -StartupType Disabled -ErrorAction SilentlyContinue', "Служба отключена", log, dry_run)
+    success &= _run_ps_command('Stop-Service -Name "DiagTrack" -Force -ErrorAction SilentlyContinue', "Служба остановлена", log, dry_run, soft=True)
+    success &= _run_ps_command('Set-Service -Name "DiagTrack" -StartupType Disabled -ErrorAction SilentlyContinue', "Служба отключена", log, dry_run, soft=True)
     return success
 
 def revert_z2_etw_telemetry(log: LogCallback = _default_log, dry_run: bool = False) -> bool:
     log("↩️ [Z2] Активация службы DiagTrack (ETW)...")
     success = True
-    success &= _run_ps_command('Set-Service -Name "DiagTrack" -StartupType Automatic -ErrorAction SilentlyContinue', "Автозапуск службы включен", log, dry_run)
-    success &= _run_ps_command('Start-Service -Name "DiagTrack" -ErrorAction SilentlyContinue', "Служба запущена", log, dry_run)
+    success &= _run_ps_command('Set-Service -Name "DiagTrack" -StartupType Automatic -ErrorAction SilentlyContinue', "Автозапуск службы включен", log, dry_run, soft=True)
+    success &= _run_ps_command('Start-Service -Name "DiagTrack" -ErrorAction SilentlyContinue', "Служба запущена", log, dry_run, soft=True)
     return success
 
 

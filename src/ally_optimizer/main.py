@@ -58,8 +58,6 @@ from ally_optimizer.config import (
     SYSTEM_PROGRAMS,
     UWP_APPS,
     AppEntry,
-    Profile,
-    TweakEntry,
     TweakCategory,
 )
 from ally_optimizer.gamepad import GamepadPoller
@@ -142,6 +140,11 @@ class AllyOptimizerApp(ctk.CTk):
 
         # --- Сборка интерфейса ---
         self._build_ui()
+
+        self._focus_mgr.set_panels([
+            lambda: getattr(self, "_sidebar", None),
+            self._active_tab_frame,
+        ])
 
         # Применяем начальное состояние
         self._on_manual_mode_changed()
@@ -278,6 +281,7 @@ class AllyOptimizerApp(ctk.CTk):
             scrollbar_button_hover_color=_COLORS["accent_dim"],
         )
         sidebar.grid(row=1, column=0, sticky="ns", padx=(10, 5), pady=5)
+        self._sidebar = sidebar
 
         # --- Заголовок секции ---
         ctk.CTkLabel(
@@ -1321,6 +1325,12 @@ class AllyOptimizerApp(ctk.CTk):
         new_idx = (idx + direction) % len(self._tab_names)
         self._tabview.set(self._tab_names[new_idx])
 
+    def _active_tab_frame(self) -> ctk.CTkFrame | None:
+        try:
+            return self._tabview.tab(self._tabview.get())
+        except Exception:
+            return None
+
     def _get_current_tab_key(self) -> str | None:
         """Возвращает ключ текущей вкладки для _bulk_select_tab."""
         current = self._tabview.get()
@@ -1330,6 +1340,8 @@ class AllyOptimizerApp(ctk.CTk):
             return "programs"
         if "Система" in current:
             return "tweaks"
+        if "Z2" in current or "Ryzen" in current:
+            return "z2_tweaks"
         return None
 
     # ── Input handler stack (for modal dialogs) ──────────────────────────

@@ -10,6 +10,9 @@ from .db import get_db_path
 
 logger = logging.getLogger(__name__)
 
+# Process PresentMon attaches to during a load (benchmark) run.
+BENCHMARK_PROCESS_NAME = "ffxv.exe"
+
 
 def get_tools_dir() -> str:
     """Returns the absolute path to the bundled ``tools`` directory.
@@ -129,7 +132,7 @@ class TestingOrchestrator:
         try:
             self.pm_proc = subprocess.Popen([
                 pm_path,
-                "--process_name", "ffxv.exe",
+                "--process_name", BENCHMARK_PROCESS_NAME,
                 "--output_file", csv_path,
                 "--stop_existing_session",
                 "--no_console_stats",

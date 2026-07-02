@@ -22,22 +22,44 @@ def scan_uwp_apps(uwp_dict: dict) -> dict[str, bool]:
         status[key] = any(fnmatch(pkg, pattern) for pkg in installed)
     return status
 
+_WINGET_ID_ALIASES: dict[str, list[str]] = {
+    "Microsoft.Office.Desktop": [
+        "Microsoft.Office.Desktop",
+        "Microsoft.Office",
+        "Microsoft.Office365",
+    ],
+}
+
+
+def _winget_has(package_id: str) -> bool:
+    for candidate in _WINGET_ID_ALIASES.get(package_id, [package_id]):
+        try:
+            res = subprocess.run(
+                [
+                    "winget", "list",
+                    "--id", candidate,
+                    "--exact",
+                    "--accept-source-agreements",
+                    "--disable-interactivity",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        except Exception:
+            continue
+        if res.returncode == 0 and candidate.lower() in (res.stdout or "").lower():
+            return True
+    return False
+
+
 def scan_winget_apps(winget_dict: dict) -> dict[str, bool]:
     """Сканирует приложения Winget."""
-    try:
-        res = subprocess.run(
-            ["winget", "list"],
-            capture_output=True,
-            text=True,
-            creationflags=subprocess.CREATE_NO_WINDOW
-        )
-        output = res.stdout.lower() + res.stderr.lower()
-    except Exception:
-        output = ""
-    
     status = {}
     for key, app in winget_dict.items():
-        status[key] = app.package_id.lower() in output
+        status[key] = _winget_has(app.package_id)
     return status
 
 def _check_registry(hive: int, key_path: str, value_name: str, expected_value: int | str) -> bool:

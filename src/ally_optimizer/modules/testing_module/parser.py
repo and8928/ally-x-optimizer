@@ -1,6 +1,7 @@
 import csv
 import logging
-from typing import Dict, Any
+import os
+from typing import Dict
 
 logger = logging.getLogger(__name__)
 
@@ -8,7 +9,7 @@ class BenchmarkParser:
     @staticmethod
     def parse_presentmon_csv(filepath: str) -> Dict[str, float]:
         """Parses PresentMon CSV to extract average FPS, 1% low, 0.1% low."""
-        if not filepath or not __import__("os").path.exists(filepath):
+        if not filepath or not os.path.exists(filepath):
             logger.warning(f"PresentMon CSV not found: {filepath}")
             return {"fps_avg": 0.0, "fps_1_low": 0.0, "fps_01_low": 0.0}
             
@@ -59,9 +60,3 @@ class BenchmarkParser:
         except Exception as e:
             logger.error(f"Error parsing PresentMon CSV: {e}")
             return {"fps_avg": 0.0, "fps_1_low": 0.0, "fps_01_low": 0.0}
-
-    @staticmethod
-    def parse_superposition_csv(filepath: str) -> float:
-        """Parses Superposition results to extract the final score."""
-        # Stub implementation
-        return 5000.0

@@ -301,6 +301,7 @@ ALL_TWEAKS: dict[str, TweakEntry] = {
             "Может сломать некоторые веб-компоненты Windows!"
         ),
         is_dangerous=True,
+        can_revert=False,
     ),
     "widgets_disable": TweakEntry(
         display_name="Отключить виджеты (боковая панель)",
